@@ -3,10 +3,12 @@
 Status: **Real-device verified with repaired Round Display attached (Pomodoro, touch, SVGA/PCM coexistence, and on-screen 240×240 viewfinder).** See the [2026-11-21 / 2026-12-10 camera experiment record](experiments/2026-11-21-camera-capture.md).
 
 This feature adds on-demand camera capture over USB serial and an opt-in
-240×240 RGB565 viewfinder on the Round Display (`Settings -> Camera`) on top of
-the `v1.6` Pomodoro + microphone + PCM mainline. It does **not** enable the
-camera at boot, does **not** change microphone thresholds or `platformio.ini`,
-and enforces immediate `esp_camera_deinit()` on still capture, viewfinder freeze,
+240×240 RGB565 viewfinder on the Round Display (`Settings -> Camera`, `40 MHz`
+LCD SPI, default `ECO` 10 MHz double-buffer ~11–12.5 FPS and opt-in `FAST`
+20 MHz double-buffer ~22.3 FPS via top-screen tap) on top of the `v1.6`
+Pomodoro + microphone + PCM mainline. It does **not** enable the camera at
+boot, does **not** change microphone thresholds or `platformio.ini`, and
+enforces immediate `esp_camera_deinit()` on still capture, viewfinder freeze,
 exit, and auto-timeout.
 
 ## Safety And Thermal Boundaries

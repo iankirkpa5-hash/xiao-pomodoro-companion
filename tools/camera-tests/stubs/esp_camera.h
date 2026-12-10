@@ -71,6 +71,11 @@ struct sensor_t {
   int (*set_wb_mode)(sensor_t *sensor, int mode);
   int (*set_hmirror)(sensor_t *sensor, int enable);
   int (*set_vflip)(sensor_t *sensor, int enable);
+  int (*set_bpc)(sensor_t *sensor, int enable);
+  int (*set_wpc)(sensor_t *sensor, int enable);
+  int (*set_raw_gma)(sensor_t *sensor, int enable);
+  int (*set_lenc)(sensor_t *sensor, int enable);
+  int (*set_dcw)(sensor_t *sensor, int enable);
 };
 
 struct FakeCamera {
@@ -109,6 +114,11 @@ inline sensor_t fake_sensor{
     [](sensor_t *, int v) { fake_camera.wb_mode = v; fake_camera.tune_apply_calls++; return 0; },
     [](sensor_t *, int v) { fake_camera.hmirror = v; fake_camera.tune_apply_calls++; return 0; },
     [](sensor_t *, int v) { fake_camera.vflip = v; fake_camera.tune_apply_calls++; return 0; },
+    [](sensor_t *, int) { return 0; },
+    [](sensor_t *, int) { return 0; },
+    [](sensor_t *, int) { return 0; },
+    [](sensor_t *, int) { return 0; },
+    [](sensor_t *, int) { return 0; },
 };
 
 inline sensor_t *esp_camera_sensor_get() {

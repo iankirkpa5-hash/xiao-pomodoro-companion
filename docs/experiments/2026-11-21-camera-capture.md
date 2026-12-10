@@ -68,12 +68,15 @@ With the repaired Round Display reattached (USB-C `COM11`, OV2640 module attache
    - Immediate 3 s PCM recording (`pcm-20261210T141007-b899996b`): `PASS_PCM_TRANSFER` (`48,000/48,000 samples`, `max_frame_gap_ms=10`, `read_errors=0`, `retries=0`, `i2c_error_count=0`).
    - Post-test 10 s serial check (`20261210T141041Z-e856f448`): `PASS_SERIAL_SMOKE` (20 rows, 0 I2C errors, 0 mic read errors).
 3. **Round Display 240×240 RGB565 Viewfinder (`Settings -> Camera`)**:
-   - Added on-screen live viewfinder (`FRAMESIZE_240X240`, `PIXFORMAT_RGB565`, `10 MHz` XCLK, `LEDC_CHANNEL_1`, strip-rendered in 40-pixel rows so touch and PDM mic polling stay responsive).
-   - Short tap freezes (`SHOT`) and **immediately calls `esp_camera_deinit()`** to cool down; short tap again resumes live preview; long press exits and restores Pomodoro state; 60 s auto-timeout guards both live and frozen states; mutual exclusion blocks overlapping USB `CAM` / `PCM` requests.
+   - Added on-screen live viewfinder (`FRAMESIZE_240X240`, `PIXFORMAT_RGB565`, `LEDC_CHANNEL_1`, `40 MHz` LCD SPI, OV2640 `bpc`/`wpc`/`raw_gma`/`lenc`/`dcw` enabled, strip-rendered in 80-pixel rows so touch and PDM mic polling stay responsive).
+   - Dual speed modes with live FPS badge at top of screen (tap top band to toggle):
+     - **`ECO` (default on every entry)**: `10 MHz` XCLK, `fb_count=2`, `CAMERA_GRAB_LATEST` — measured **10.7–12.5 FPS** on real device (up from **5.3–6.2 FPS** with `fb_count=1` due to eliminating missed VSYNC waits, without raising sensor clock).
+     - **`FAST` (opt-in standby)**: `20 MHz` XCLK, `fb_count=2`, `CAMERA_GRAB_LATEST` — measured **22.2–22.3 FPS** on real device.
+   - Short tap on main area freezes (`SHOT`) and **immediately calls `esp_camera_deinit()`** to cool down; short tap again resumes live preview; long press exits and restores Pomodoro state (and resets mode to `ECO`); 60 s auto-timeout guards both live and frozen states; mutual exclusion blocks overlapping USB `CAM` / `PCM` requests.
    - Added 16×16 tiled transpose (`dst[y][x] = src[x][y]`) so the rear Sense OV2640 sensor aligns upright and unmirrored with the Round Display's normal 3-o'clock USB-C orientation.
-   - Operator confirmed on real hardware: clear color rendering, upright orientation, responsive short-tap freeze and long-press exit.
-   - Firmware build PASS (`RAM 7.6% / 24,744 B`, `Flash 12.4% / 414,197 B`); `hardware_loop.py cycle` (`20261210T141752Z-aef3eb5a`) `PASS_SERIAL_SMOKE`.
-   - Note: `tools/camera-tests/test.cpp` was extended with Group 9 (viewfinder lifecycle, stale-timestamp underflow guard, transpose, freeze-deinit, timeout), ready to run on Linux/WSL with `g++`.
+   - Operator confirmed on real hardware: clear color rendering, upright orientation, responsive short-tap freeze and long-press exit, and stable 40 MHz SPI across both `ECO` and `FAST`.
+   - Firmware build PASS (`RAM 7.6% / 24,752 B`, `Flash 12.4% / 415,241 B`); `hardware_loop.py cycle` (`20261210T144551Z-dc886445`) `PASS_SERIAL_SMOKE`.
+   - Note: `tools/camera-tests/test.cpp` was extended with Group 9 (viewfinder lifecycle, stale-timestamp underflow guard, transpose, `ECO`/`FAST` switching, freeze-deinit, timeout), ready to run on Linux/WSL with `g++`.
 
 ## Ongoing Notes
 

@@ -14,8 +14,9 @@
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
 constexpr uint32_t IDLE_SCREEN_DELAY_MS = 60000;
 constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
-constexpr uint16_t CAMERA_STRIP_HEIGHT = 40;
+constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
 constexpr uint32_t CAMERA_ERROR_DISPLAY_MS = 2500;
+constexpr uint8_t CAMERA_MODE_TAP_MAX_Y = 64;
 
 bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
@@ -25,6 +26,9 @@ bool camera_error_active = false;
 unsigned long camera_error_until_ms = 0;
 uint16_t camera_render_y = 240;
 uint32_t camera_last_overlay_sec = UINT32_MAX;
+unsigned long camera_fps_window_ms = 0;
+uint16_t camera_fps_frames = 0;
+uint16_t camera_fps_x10 = 0;
 bool idle_screen_active = false;
 // Keep the Break screen visible after Focus completion until the operator acts.
 bool break_awaiting_ack = false;
@@ -216,10 +220,16 @@ void restorePomodoroFromSnapshot(unsigned long now) {
   ui_draw_static_pomodoro_home();
 }
 
+void resetCameraFpsCounter(unsigned long now) {
+  camera_fps_window_ms = now;
+  camera_fps_frames = 0;
+  camera_fps_x10 = 0;
+}
+
 void enterCameraView(unsigned long now) {
   (void)now;
   ui_draw_camera_status("Camera", "Starting...");
-  const char *err = camera_display_start(pcm_capture_is_active());
+  const char *err = camera_display_start(pcm_capture_is_active(), false);
   const unsigned long after_init = millis();
   settings_active = false;
   idle_screen_active = false;
@@ -236,7 +246,8 @@ void enterCameraView(unsigned long now) {
   camera_error_active = false;
   camera_render_y = 240;
   camera_last_overlay_sec = UINT32_MAX;
-  Serial.println("Camera view live");
+  resetCameraFpsCounter(after_init);
+  Serial.println("Camera view live (ECO)");
 }
 
 void exitCameraView(unsigned long now, const char *reason) {
@@ -283,8 +294,19 @@ void updateCameraView(unsigned long now) {
 
     ui_draw_camera_strip(camera_display_pixels(), camera_render_y, CAMERA_STRIP_HEIGHT);
     camera_render_y += CAMERA_STRIP_HEIGHT;
+    if (camera_render_y == CAMERA_STRIP_HEIGHT) {
+      ui_draw_camera_mode_badge(camera_display_is_fast(), camera_fps_x10);
+    }
     if (camera_render_y >= 240) {
-      const uint32_t rem = camera_display_remaining_seconds(now);
+      camera_fps_frames++;
+      const unsigned long frame_now = millis();
+      const unsigned long elapsed = frame_now - camera_fps_window_ms;
+      if (elapsed >= 500) {
+        camera_fps_x10 = static_cast<uint16_t>((static_cast<uint32_t>(camera_fps_frames) * 10000UL) / elapsed);
+        camera_fps_frames = 0;
+        camera_fps_window_ms = frame_now;
+      }
+      const uint32_t rem = camera_display_remaining_seconds(frame_now);
       camera_last_overlay_sec = rem;
       ui_draw_camera_overlay(false, rem, camera_display_temp_deci_c());
     }
@@ -424,6 +446,28 @@ void handleInput(unsigned long now) {
     }
     if (event == InputEvent::ShortPress) {
       if (camera_display_state() == CameraDisplayState::Live) {
+        if (touch.y < CAMERA_MODE_TAP_MAX_Y) {
+          const bool next_fast = !camera_display_is_fast();
+          const char *err = camera_display_set_fast(next_fast, pcm_capture_is_active());
+          const unsigned long after_switch = millis();
+          if (err != nullptr) {
+            camera_view_active = false;
+            camera_error_active = true;
+            camera_error_until_ms = after_switch + CAMERA_ERROR_DISPLAY_MS;
+            ui_draw_camera_status("Cam Err", err);
+            Serial.printf("Camera mode switch failed: %s\n", err);
+          } else {
+            camera_render_y = 240;
+            camera_last_overlay_sec = UINT32_MAX;
+            resetCameraFpsCounter(after_switch);
+            ui_draw_camera_mode_badge(camera_display_is_fast(), 0);
+            Serial.printf("Camera view mode: %s (x=%u y=%u)\n",
+                          camera_display_is_fast() ? "FAST" : "ECO",
+                          touch.x,
+                          touch.y);
+          }
+          return;
+        }
         if (camera_display_freeze()) {
           camera_last_overlay_sec = UINT32_MAX;
           if (camera_render_y >= 240) {
@@ -435,16 +479,21 @@ void handleInput(unsigned long now) {
         }
       } else if (camera_display_state() == CameraDisplayState::Frozen) {
         const char *err = camera_display_resume(pcm_capture_is_active());
+        const unsigned long after_resume = millis();
         if (err != nullptr) {
           camera_view_active = false;
           camera_error_active = true;
-          camera_error_until_ms = now + CAMERA_ERROR_DISPLAY_MS;
+          camera_error_until_ms = after_resume + CAMERA_ERROR_DISPLAY_MS;
           ui_draw_camera_status("Cam Err", err);
           Serial.printf("Camera view resume failed: %s\n", err);
         } else {
           camera_render_y = 240;
           camera_last_overlay_sec = UINT32_MAX;
-          Serial.printf("Camera view resumed: x=%u y=%u\n", touch.x, touch.y);
+          resetCameraFpsCounter(after_resume);
+          Serial.printf("Camera view resumed (%s): x=%u y=%u\n",
+                        camera_display_is_fast() ? "FAST" : "ECO",
+                        touch.x,
+                        touch.y);
         }
       }
     }

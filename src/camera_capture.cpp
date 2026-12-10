@@ -88,6 +88,7 @@ bool cam_stream_hw_ready = false;
 
 uint16_t *cam_display_buf = nullptr;
 bool cam_display_hw_ready = false;
+bool cam_display_fast_mode = false;
 uint32_t cam_display_phase_started_ms = 0;
 
 char cam_command[64];
@@ -262,18 +263,32 @@ camera_config_t camConfig(framesize_t frame_size = FRAMESIZE_QVGA,
   return config;
 }
 
-bool camDisplayInitHardware() {
-  camera_config_t config = camConfig(
-      FRAMESIZE_240X240, 12, 10000000, 1, CAMERA_GRAB_WHEN_EMPTY, PIXFORMAT_RGB565);
+void camApplyDisplayQuality() {
+  sensor_t *s = esp_camera_sensor_get();
+  if (!s) return;
+  if (s->set_bpc) s->set_bpc(s, 1);
+  if (s->set_wpc) s->set_wpc(s, 1);
+  if (s->set_raw_gma) s->set_raw_gma(s, 1);
+  if (s->set_lenc) s->set_lenc(s, 1);
+  if (s->set_dcw) s->set_dcw(s, 1);
+}
+
+bool camDisplayInitHardware(bool fast_mode) {
+  camera_config_t config =
+      fast_mode
+          ? camConfig(FRAMESIZE_240X240, 12, 20000000, 2, CAMERA_GRAB_LATEST, PIXFORMAT_RGB565)
+          : camConfig(FRAMESIZE_240X240, 12, 10000000, 2, CAMERA_GRAB_LATEST, PIXFORMAT_RGB565);
   if (esp_camera_init(&config) != ESP_OK) {
     return false;
   }
+  camApplyDisplayQuality();
   camApplyTuning();
   for (int i = 0; i < CAM_WARMUP_FRAMES; ++i) {
     camera_fb_t *warm = esp_camera_fb_get();
     if (warm) esp_camera_fb_return(warm);
   }
   cam_display_hw_ready = true;
+  cam_display_fast_mode = fast_mode;
   return true;
 }
 
@@ -872,7 +887,7 @@ void camera_capture_service(bool pcm_busy) {
   }
 }
 
-const char *camera_display_start(bool pcm_busy) {
+const char *camera_display_start(bool pcm_busy, bool fast_mode) {
   if (cam_frame.state != CameraState::Idle || pcm_busy) {
     return "BUSY";
   }
@@ -886,7 +901,7 @@ const char *camera_display_start(bool pcm_busy) {
     return "NO_PSRAM";
   }
 
-  if (!camDisplayInitHardware()) {
+  if (!camDisplayInitHardware(fast_mode)) {
     heap_caps_free(allocated);
     return "INIT_FAILED";
   }
@@ -952,7 +967,7 @@ const char *camera_display_resume(bool pcm_busy) {
   if (pcm_busy) {
     return "BUSY";
   }
-  if (!camDisplayInitHardware()) {
+  if (!camDisplayInitHardware(cam_display_fast_mode)) {
     camera_display_stop();
     return "INIT_FAILED";
   }
@@ -961,11 +976,38 @@ const char *camera_display_resume(bool pcm_busy) {
   return nullptr;
 }
 
+const char *camera_display_set_fast(bool fast_mode, bool pcm_busy) {
+  if (cam_frame.state != CameraState::DisplayLive || !cam_display_buf) {
+    return "NOT_LIVE";
+  }
+  if (fast_mode == cam_display_fast_mode) {
+    return nullptr;
+  }
+  if (pcm_busy) {
+    return "BUSY";
+  }
+  if (cam_display_hw_ready) {
+    esp_camera_deinit();
+    cam_display_hw_ready = false;
+  }
+  if (!camDisplayInitHardware(fast_mode)) {
+    camera_display_stop();
+    return "INIT_FAILED";
+  }
+  cam_display_phase_started_ms = millis();
+  return nullptr;
+}
+
+bool camera_display_is_fast() {
+  return cam_display_fast_mode;
+}
+
 void camera_display_stop() {
   if (cam_display_hw_ready) {
     esp_camera_deinit();
     cam_display_hw_ready = false;
   }
+  cam_display_fast_mode = false;
   if (cam_display_buf) {
     uint16_t *old = cam_display_buf;
     cam_display_buf = nullptr;

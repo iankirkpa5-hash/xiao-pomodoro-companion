@@ -123,7 +123,7 @@ void ui_apply_brightness(uint32_t brightness_percent) {
 }
 
 bool ui_begin() {
-  return display->begin(10000000);
+  return display->begin(40000000);
 }
 
 void ui_draw_status_text() {
@@ -336,6 +336,30 @@ void ui_draw_camera_strip(const uint16_t *pixels, uint16_t y, uint16_t height) {
   }
   uint16_t *row_ptr = const_cast<uint16_t *>(pixels + static_cast<size_t>(y) * 240U);
   display->draw16bitBeRGBBitmap(0, static_cast<int16_t>(y), row_ptr, 240, static_cast<int16_t>(height));
+}
+
+void ui_draw_camera_mode_badge(bool fast_mode, uint16_t fps_x10) {
+  const uint16_t bg = color565(12, 18, 28);
+  const uint16_t border = fast_mode ? color565(244, 182, 84) : color565(38, 150, 178);
+  const uint16_t fg = fast_mode ? color565(255, 224, 140) : color565(216, 244, 252);
+
+  display->fillRoundRect(68, 20, 104, 18, 5, bg);
+  display->drawRoundRect(68, 20, 104, 18, 5, border);
+
+  char label[20] = {0};
+  if (fps_x10 > 0) {
+    snprintf(label, sizeof(label), "%s %u.%ufps",
+             fast_mode ? "FAST" : "ECO ",
+             static_cast<unsigned>(fps_x10 / 10),
+             static_cast<unsigned>(fps_x10 % 10));
+  } else {
+    snprintf(label, sizeof(label), "%s --.-fps", fast_mode ? "FAST" : "ECO ");
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(fg);
+  display->setCursor(78, 25);
+  display->print(label);
 }
 
 void ui_draw_camera_overlay(bool frozen, uint32_t remaining_seconds, int32_t temp_deci_c) {

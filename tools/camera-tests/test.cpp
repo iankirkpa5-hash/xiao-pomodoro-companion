@@ -396,17 +396,29 @@ int main() {
   assert(camera_capture_is_active());
   assert(sendRouted("CAM CAPTURE 402") == "CAM ERROR 402 BUSY\n");
 
-  // Resume re-initializes camera hardware cleanly.
+  // Resume re-initializes camera hardware cleanly, and ECO <-> FAST toggles hardware clock/buffers.
+  assert(!camera_display_is_fast());
   assert(camera_display_resume(false) == nullptr);
   assert(camera_display_state() == CameraDisplayState::Live);
   assert(fake_camera.initialized && fake_camera.init_calls == 2);
+  assert(fake_camera.last_config.xclk_freq_hz == 10000000 &&
+         fake_camera.last_config.fb_count == 2 &&
+         fake_camera.last_config.grab_mode == CAMERA_GRAB_LATEST);
 
-  // Auto-timeout stops viewfinder, deinitializes hardware, and frees PSRAM.
+  assert(camera_display_set_fast(true, false) == nullptr);
+  assert(camera_display_is_fast());
+  assert(fake_camera.initialized && fake_camera.init_calls == 3 && fake_camera.deinit_calls == 2);
+  assert(fake_camera.last_config.xclk_freq_hz == 20000000 &&
+         fake_camera.last_config.fb_count == 2 &&
+         fake_camera.last_config.grab_mode == CAMERA_GRAB_LATEST);
+
+  // Auto-timeout stops viewfinder, resets FAST back to ECO default, deinitializes hardware, and frees PSRAM.
   fake_ms += 60000;
   assert(camera_display_check_timeout(fake_ms));
   assert(camera_display_state() == CameraDisplayState::Off);
+  assert(!camera_display_is_fast());
   assert(!camera_capture_is_active());
-  assert(!fake_camera.initialized && fake_camera.deinit_calls == 2);
+  assert(!fake_camera.initialized && fake_camera.deinit_calls == 3);
   assert(fake_allocations == 0);
-  std::cout << "PASS Round Display 240x240 RGB565 viewfinder, freeze-deinit, and timeout safety\n";
+  std::cout << "PASS Round Display 240x240 RGB565 viewfinder, ECO/FAST toggle, freeze-deinit, and timeout safety\n";
 }

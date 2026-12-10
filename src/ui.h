@@ -19,5 +19,6 @@ void ui_draw_microphone_status(const char *label);
 void ui_render_tick();
 void ui_render_reset_without_full_redraw();
 void ui_draw_camera_strip(const uint16_t *pixels, uint16_t y, uint16_t height);
+void ui_draw_camera_mode_badge(bool fast_mode, uint16_t fps_x10);
 void ui_draw_camera_overlay(bool frozen, uint32_t remaining_seconds, int32_t temp_deci_c);
 void ui_draw_camera_status(const char *title, const char *detail);
