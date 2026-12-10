@@ -22,6 +22,11 @@ constexpr int CAM_WARMUP_FRAMES = 2;              // Discard initial AEC/AWB set
 constexpr uint32_t CAM_STREAM_MAX_INTERVAL_MS = 2000;
 constexpr uint32_t CAM_STREAM_MAX_MS = 180000;       // 3-minute thermal safety cap.
 constexpr uint32_t CAM_STREAM_WATCHDOG_MS = 10000;   // Auto-deinit if host stops pinging.
+constexpr uint32_t CAM_DISPLAY_WIDTH = 240;
+constexpr uint32_t CAM_DISPLAY_HEIGHT = 240;
+constexpr size_t CAM_DISPLAY_BYTES = CAM_DISPLAY_WIDTH * CAM_DISPLAY_HEIGHT * 2;
+constexpr uint32_t CAM_DISPLAY_LIVE_TIMEOUT_MS = 60000;    // 60s thermal safety cap on screen.
+constexpr uint32_t CAM_DISPLAY_FROZEN_TIMEOUT_MS = 60000;  // 60s frozen preview auto-exit.
 
 // Seeed Studio XIAO ESP32S3 Sense camera pin mapping (verified in v1.7-camera-test).
 // Note: PWDN and RESET are not wired to ESP32S3 GPIOs; esp_camera_deinit() stops
@@ -43,7 +48,7 @@ constexpr int CAMERA_PIN_VSYNC = 38;
 constexpr int CAMERA_PIN_HREF = 47;
 constexpr int CAMERA_PIN_PCLK = 13;
 
-enum class CameraState { Idle, Ready, Streaming };
+enum class CameraState { Idle, Ready, Streaming, DisplayLive, DisplayFrozen };
 
 struct CameraFrame {
   CameraState state = CameraState::Idle;
@@ -80,6 +85,10 @@ uint32_t cam_stream_interval_ms = 150;
 uint32_t cam_stream_seq = 0;
 uint32_t cam_stream_offset = 0;
 bool cam_stream_hw_ready = false;
+
+uint16_t *cam_display_buf = nullptr;
+bool cam_display_hw_ready = false;
+uint32_t cam_display_phase_started_ms = 0;
 
 char cam_command[64];
 size_t cam_command_length = 0;
@@ -221,7 +230,8 @@ camera_config_t camConfig(framesize_t frame_size = FRAMESIZE_QVGA,
                           int jpeg_quality = 12,
                           int xclk_freq_hz = 10000000,
                           size_t fb_count = 1,
-                          camera_grab_mode_t grab_mode = CAMERA_GRAB_WHEN_EMPTY) {
+                          camera_grab_mode_t grab_mode = CAMERA_GRAB_WHEN_EMPTY,
+                          pixformat_t pixel_format = PIXFORMAT_JPEG) {
   camera_config_t config{};
   // Use LEDC channel/timer 1 so LCD backlight PWM on channel 0 is untouched.
   config.ledc_channel = LEDC_CHANNEL_1;
@@ -243,13 +253,28 @@ camera_config_t camConfig(framesize_t frame_size = FRAMESIZE_QVGA,
   config.pin_pwdn = CAMERA_PIN_PWDN;
   config.pin_reset = CAMERA_PIN_RESET;
   config.xclk_freq_hz = xclk_freq_hz;
-  config.pixel_format = PIXFORMAT_JPEG;
+  config.pixel_format = pixel_format;
   config.frame_size = frame_size;
   config.jpeg_quality = jpeg_quality;
   config.fb_count = fb_count;
   config.grab_mode = grab_mode;
   config.fb_location = CAMERA_FB_IN_PSRAM;
   return config;
+}
+
+bool camDisplayInitHardware() {
+  camera_config_t config = camConfig(
+      FRAMESIZE_240X240, 12, 10000000, 1, CAMERA_GRAB_WHEN_EMPTY, PIXFORMAT_RGB565);
+  if (esp_camera_init(&config) != ESP_OK) {
+    return false;
+  }
+  camApplyTuning();
+  for (int i = 0; i < CAM_WARMUP_FRAMES; ++i) {
+    camera_fb_t *warm = esp_camera_fb_get();
+    if (warm) esp_camera_fb_return(warm);
+  }
+  cam_display_hw_ready = true;
+  return true;
 }
 
 void camReleaseCapture() {
@@ -587,7 +612,7 @@ void camHandleTuneCommand(const char *action, const char *key, const char *val_t
   }
   if (strcmp(action, "RESET") == 0 && !key && !val_text) {
     cam_tuning = CameraTuning{};
-    if (cam_stream_hw_ready) camApplyTuning();
+    if (cam_stream_hw_ready || cam_display_hw_ready) camApplyTuning();
     camTuningReply();
     return;
   }
@@ -615,7 +640,7 @@ void camHandleTuneCommand(const char *action, const char *key, const char *val_t
       camRespond("CAM ERROR 0 BAD_VALUE\n");
       return;
     }
-    if (cam_stream_hw_ready) camApplyTuning();
+    if (cam_stream_hw_ready || cam_display_hw_ready) camApplyTuning();
     camTuningReply();
     return;
   }
@@ -845,4 +870,157 @@ void camera_capture_service(bool pcm_busy) {
     }
     if (!cam_discard_command) cam_command[cam_command_length++] = static_cast<char>(c);
   }
+}
+
+const char *camera_display_start(bool pcm_busy) {
+  if (cam_frame.state != CameraState::Idle || pcm_busy) {
+    return "BUSY";
+  }
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < CAM_DISPLAY_BYTES) {
+    return "NO_PSRAM";
+  }
+
+  uint16_t *allocated = static_cast<uint16_t *>(
+      heap_caps_malloc(CAM_DISPLAY_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!allocated) {
+    return "NO_PSRAM";
+  }
+
+  if (!camDisplayInitHardware()) {
+    heap_caps_free(allocated);
+    return "INIT_FAILED";
+  }
+
+  cam_display_buf = allocated;
+  cam_frame = CameraFrame{};
+  cam_frame.state = CameraState::DisplayLive;
+  cam_display_phase_started_ms = millis();
+  return nullptr;
+}
+
+void camCopyTransposed240(uint16_t *dst, const uint16_t *src) {
+  // Rear Sense OV2640 sensor X/Y axes are swapped relative to the front Round Display
+  // (USB-C at 3 o'clock). Transposing restores upright, unmirrored viewfinder framing.
+  constexpr uint32_t TILE = 16;
+  for (uint32_t ty = 0; ty < CAM_DISPLAY_HEIGHT; ty += TILE) {
+    for (uint32_t tx = 0; tx < CAM_DISPLAY_WIDTH; tx += TILE) {
+      for (uint32_t y = ty; y < ty + TILE; ++y) {
+        const uint32_t dst_row = y * CAM_DISPLAY_WIDTH;
+        for (uint32_t x = tx; x < tx + TILE; ++x) {
+          dst[dst_row + x] = src[x * CAM_DISPLAY_WIDTH + y];
+        }
+      }
+    }
+  }
+}
+
+bool camera_display_grab_frame() {
+  if (cam_frame.state != CameraState::DisplayLive || !cam_display_hw_ready || !cam_display_buf) {
+    return false;
+  }
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    return false;
+  }
+  const bool valid = fb->buf && fb->format == PIXFORMAT_RGB565 &&
+                     fb->width == CAM_DISPLAY_WIDTH && fb->height == CAM_DISPLAY_HEIGHT &&
+                     fb->len >= CAM_DISPLAY_BYTES;
+  if (valid) {
+    camCopyTransposed240(cam_display_buf, reinterpret_cast<const uint16_t *>(fb->buf));
+  }
+  esp_camera_fb_return(fb);
+  return valid;
+}
+
+bool camera_display_freeze() {
+  if (cam_frame.state != CameraState::DisplayLive) {
+    return false;
+  }
+  if (cam_display_hw_ready) {
+    esp_camera_deinit();
+    cam_display_hw_ready = false;
+  }
+  cam_frame.state = CameraState::DisplayFrozen;
+  cam_display_phase_started_ms = millis();
+  return true;
+}
+
+const char *camera_display_resume(bool pcm_busy) {
+  if (cam_frame.state != CameraState::DisplayFrozen || !cam_display_buf) {
+    return "NOT_FROZEN";
+  }
+  if (pcm_busy) {
+    return "BUSY";
+  }
+  if (!camDisplayInitHardware()) {
+    camera_display_stop();
+    return "INIT_FAILED";
+  }
+  cam_frame.state = CameraState::DisplayLive;
+  cam_display_phase_started_ms = millis();
+  return nullptr;
+}
+
+void camera_display_stop() {
+  if (cam_display_hw_ready) {
+    esp_camera_deinit();
+    cam_display_hw_ready = false;
+  }
+  if (cam_display_buf) {
+    uint16_t *old = cam_display_buf;
+    cam_display_buf = nullptr;
+    heap_caps_free(old);
+  }
+  if (cam_frame.state == CameraState::DisplayLive ||
+      cam_frame.state == CameraState::DisplayFrozen) {
+    cam_frame = CameraFrame{};
+  }
+}
+
+CameraDisplayState camera_display_state() {
+  if (cam_frame.state == CameraState::DisplayLive) return CameraDisplayState::Live;
+  if (cam_frame.state == CameraState::DisplayFrozen) return CameraDisplayState::Frozen;
+  return CameraDisplayState::Off;
+}
+
+bool camera_display_check_timeout(uint32_t now) {
+  const int32_t elapsed = static_cast<int32_t>(now - cam_display_phase_started_ms);
+  if (elapsed < 0) {
+    return false;
+  }
+  if (cam_frame.state == CameraState::DisplayLive) {
+    if (static_cast<uint32_t>(elapsed) >= CAM_DISPLAY_LIVE_TIMEOUT_MS) {
+      camera_display_stop();
+      return true;
+    }
+  } else if (cam_frame.state == CameraState::DisplayFrozen) {
+    if (static_cast<uint32_t>(elapsed) >= CAM_DISPLAY_FROZEN_TIMEOUT_MS) {
+      camera_display_stop();
+      return true;
+    }
+  }
+  return false;
+}
+
+uint32_t camera_display_remaining_seconds(uint32_t now) {
+  uint32_t limit = 0;
+  if (cam_frame.state == CameraState::DisplayLive) {
+    limit = CAM_DISPLAY_LIVE_TIMEOUT_MS;
+  } else if (cam_frame.state == CameraState::DisplayFrozen) {
+    limit = CAM_DISPLAY_FROZEN_TIMEOUT_MS;
+  } else {
+    return 0;
+  }
+  const int32_t elapsed = static_cast<int32_t>(now - cam_display_phase_started_ms);
+  if (elapsed <= 0) return (limit + 999U) / 1000U;
+  if (static_cast<uint32_t>(elapsed) >= limit) return 0;
+  return (limit - static_cast<uint32_t>(elapsed) + 999U) / 1000U;
+}
+
+const uint16_t *camera_display_pixels() {
+  return cam_display_buf;
+}
+
+int32_t camera_display_temp_deci_c() {
+  return camReadTempDeciC();
 }

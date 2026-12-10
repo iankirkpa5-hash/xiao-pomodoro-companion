@@ -262,39 +262,44 @@ void ui_draw_settings(
 
   display->setTextColor(ink);
   display->setTextSize(1);
-  display->setCursor(92, 66);
+  display->setCursor(92, 58);
   display->print("Settings");
 
-  display->setCursor(62, 80);
+  display->setCursor(62, 74);
   display->print(selected_item == 0 ? "> Focus" : "  Focus");
-  display->setCursor(132, 80);
+  display->setCursor(132, 74);
   display->print(focus_minutes);
   display->print(" min");
 
-  display->setCursor(62, 100);
+  display->setCursor(62, 90);
   display->print(selected_item == 1 ? "> Bright" : "  Bright");
-  display->setCursor(132, 100);
+  display->setCursor(132, 90);
   display->print(brightness_percent);
   display->print("%");
 
-  display->setCursor(62, 120);
-  display->print(selected_item == 2 ? "> Reset" : "  Reset");
+  display->setCursor(62, 106);
+  display->print(selected_item == 2 ? "> Camera" : "  Camera");
+  display->setCursor(132, 106);
+  display->print("Live");
 
-  display->setCursor(62, 140);
-  display->print(selected_item == 3 ? "> Stats" : "  Stats");
-  display->setCursor(132, 140);
+  display->setCursor(62, 122);
+  display->print(selected_item == 3 ? "> Reset" : "  Reset");
+
+  display->setCursor(62, 138);
+  display->print(selected_item == 4 ? "> Stats" : "  Stats");
+  display->setCursor(132, 138);
   display->print("Done ");
   display->print(completed_focus_count);
 
-  display->setCursor(62, 160);
-  display->print(selected_item == 4 ? "> Save" : "  Save");
+  display->setCursor(62, 154);
+  display->print(selected_item == 5 ? "> Save" : "  Save");
 
   display->setTextSize(1);
-  display->setCursor(72, 180);
+  display->setCursor(72, 176);
   display->print("Left switch");
-  display->setCursor(70, 192);
+  display->setCursor(70, 188);
   display->print("Right action");
-  display->setCursor(106, 206);
+  display->setCursor(106, 204);
   display->print(APP_VERSION);
 
   last_rendered_seconds = UINT32_MAX;
@@ -320,5 +325,74 @@ void ui_render_reset_without_full_redraw() {
   last_rendered_seconds = UINT32_MAX;
   drawTimerText();
   ui_draw_status_text();
+}
+
+void ui_draw_camera_strip(const uint16_t *pixels, uint16_t y, uint16_t height) {
+  if (!pixels || y >= 240 || height == 0) {
+    return;
+  }
+  if (y + height > 240) {
+    height = 240 - y;
+  }
+  uint16_t *row_ptr = const_cast<uint16_t *>(pixels + static_cast<size_t>(y) * 240U);
+  display->draw16bitBeRGBBitmap(0, static_cast<int16_t>(y), row_ptr, 240, static_cast<int16_t>(height));
+}
+
+void ui_draw_camera_overlay(bool frozen, uint32_t remaining_seconds, int32_t temp_deci_c) {
+  const uint16_t bg = color565(12, 18, 28);
+  const uint16_t border = frozen ? color565(244, 182, 84) : color565(38, 150, 178);
+  const uint16_t dot = frozen ? color565(244, 182, 84) : color565(235, 64, 52);
+  const uint16_t fg = color565(255, 255, 255);
+  const uint16_t hint = color565(200, 215, 228);
+
+  display->fillRoundRect(54, 188, 132, 28, 6, bg);
+  display->drawRoundRect(54, 188, 132, 28, 6, border);
+  display->fillCircle(64, 196, 3, dot);
+
+  char header[24] = {0};
+  if (frozen) {
+    snprintf(header, sizeof(header), "SHOT %lus", static_cast<unsigned long>(remaining_seconds));
+  } else if (temp_deci_c > -500) {
+    snprintf(header, sizeof(header), "LIVE %lus %ldC",
+             static_cast<unsigned long>(remaining_seconds),
+             static_cast<long>((temp_deci_c + 5) / 10));
+  } else {
+    snprintf(header, sizeof(header), "LIVE %lus", static_cast<unsigned long>(remaining_seconds));
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(fg);
+  display->setCursor(72, 192);
+  display->print(header);
+
+  display->setTextColor(hint);
+  display->setCursor(66, 204);
+  display->print(frozen ? "Tap:Live Hold:Exit" : "Tap:Shot Hold:Exit");
+}
+
+void ui_draw_camera_status(const char *title, const char *detail) {
+  const uint16_t background = color565(5, 10, 18);
+  const uint16_t outer = color565(16, 32, 52);
+  const uint16_t accent = color565(38, 150, 178);
+  const uint16_t face = color565(255, 242, 214);
+  const uint16_t ink = color565(35, 38, 42);
+
+  display->fillScreen(background);
+  display->fillCircle(120, 120, 116, outer);
+  display->fillCircle(120, 120, 86, accent);
+  display->fillCircle(120, 120, 58, face);
+
+  display->setTextColor(ink);
+  display->setTextSize(2);
+  display->setCursor(74, 96);
+  display->print(title ? title : "Camera");
+
+  display->setTextSize(1);
+  display->setCursor(74, 126);
+  display->print(detail ? detail : "");
+
+  last_rendered_seconds = UINT32_MAX;
+  last_progress_angle = -90;
+  last_microphone_label[0] = '\0';
 }
 

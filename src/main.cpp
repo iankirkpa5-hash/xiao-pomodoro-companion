@@ -1,8 +1,10 @@
 #include <Arduino.h>
 #include "app_state.h"
+#include "camera_capture.h"
 #include "config.h"
 #include "input.h"
 #include "microphone.h"
+#include "pcm_capture.h"
 #include "pomodoro_timer.h"
 #include "prompts.h"
 #include "serial_commands.h"
@@ -12,10 +14,17 @@
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
 constexpr uint32_t IDLE_SCREEN_DELAY_MS = 60000;
 constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
+constexpr uint16_t CAMERA_STRIP_HEIGHT = 40;
+constexpr uint32_t CAMERA_ERROR_DISPLAY_MS = 2500;
 
 bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
 bool settings_active = false;
+bool camera_view_active = false;
+bool camera_error_active = false;
+unsigned long camera_error_until_ms = 0;
+uint16_t camera_render_y = 240;
+uint32_t camera_last_overlay_sec = UINT32_MAX;
 bool idle_screen_active = false;
 // Keep the Break screen visible after Focus completion until the operator acts.
 bool break_awaiting_ack = false;
@@ -31,12 +40,13 @@ uint32_t settings_entry_session_seconds = 0;
 uint32_t settings_entry_remaining_seconds = 0;
 
 void saveSettingsAndExit(unsigned long now);
+void enterCameraView(unsigned long now);
 
 constexpr uint32_t FOCUS_OPTIONS[] = {25, 45, 50};
 constexpr uint8_t FOCUS_OPTION_COUNT = sizeof(FOCUS_OPTIONS) / sizeof(FOCUS_OPTIONS[0]);
 constexpr uint32_t BRIGHTNESS_OPTIONS[] = {30, 60, 100};
 constexpr uint8_t BRIGHTNESS_OPTION_COUNT = sizeof(BRIGHTNESS_OPTIONS) / sizeof(BRIGHTNESS_OPTIONS[0]);
-constexpr uint8_t SETTINGS_ITEM_COUNT = 5;
+constexpr uint8_t SETTINGS_ITEM_COUNT = 6;
 
 uint8_t focusOptionIndexFor(uint32_t focus_minutes) {
   for (uint8_t i = 0; i < FOCUS_OPTION_COUNT; i++) {
@@ -100,6 +110,9 @@ void changeSelectedSetting(unsigned long now) {
     ui_apply_brightness(BRIGHTNESS_OPTIONS[brightness_option_index]);
     Serial.printf("Settings brightness=%lu%%\n", BRIGHTNESS_OPTIONS[brightness_option_index]);
   } else if (settings_selected_item == 2) {
+    enterCameraView(now);
+    return;
+  } else if (settings_selected_item == 3) {
     mode = SessionMode::Focus;
     setRunning(false);
     resetTimerForCurrentSession(now);
@@ -112,10 +125,10 @@ void changeSelectedSetting(unsigned long now) {
     ui_draw_static_pomodoro_home();
     Serial.println("Settings reset");
     return;
-  } else if (settings_selected_item == 3) {
+  } else if (settings_selected_item == 4) {
     stats_clear_completed_focus();
     Serial.println("Settings stats cleared");
-  } else if (settings_selected_item == 4) {
+  } else if (settings_selected_item == 5) {
     saveSettingsAndExit(now);
     Serial.println("Settings save item");
     return;
@@ -185,6 +198,118 @@ void saveSettingsAndExit(unsigned long now) {
       config_get().brightness_percent);
 }
 
+void restorePomodoroFromSnapshot(unsigned long now) {
+  ui_apply_brightness(config_get().brightness_percent);
+  if (settings_snapshot_valid) {
+    mode = settings_entry_mode;
+    setCurrentSessionSeconds(settings_entry_session_seconds);
+    remaining_seconds = settings_entry_remaining_seconds;
+    setRunning(settings_entry_running && remaining_seconds > 0);
+    restartCountdownAt(now);
+    settings_snapshot_valid = false;
+  }
+  settings_active = false;
+  idle_screen_active = false;
+  session_feedback_active = false;
+  paused_since_ms = now;
+  idle_block_until_ms = now + POST_SETTINGS_IDLE_BLOCK_MS;
+  ui_draw_static_pomodoro_home();
+}
+
+void enterCameraView(unsigned long now) {
+  (void)now;
+  ui_draw_camera_status("Camera", "Starting...");
+  const char *err = camera_display_start(pcm_capture_is_active());
+  const unsigned long after_init = millis();
+  settings_active = false;
+  idle_screen_active = false;
+  if (err != nullptr) {
+    camera_view_active = false;
+    camera_error_active = true;
+    camera_error_until_ms = after_init + CAMERA_ERROR_DISPLAY_MS;
+    ui_draw_camera_status("Cam Err", err);
+    Serial.printf("Camera view failed: %s\n", err);
+    return;
+  }
+
+  camera_view_active = true;
+  camera_error_active = false;
+  camera_render_y = 240;
+  camera_last_overlay_sec = UINT32_MAX;
+  Serial.println("Camera view live");
+}
+
+void exitCameraView(unsigned long now, const char *reason) {
+  camera_display_stop();
+  camera_view_active = false;
+  camera_error_active = false;
+  camera_render_y = 240;
+  camera_last_overlay_sec = UINT32_MAX;
+  restorePomodoroFromSnapshot(now);
+  Serial.printf("Camera view exit: %s\n", reason);
+}
+
+void updateCameraView(unsigned long now) {
+  if (camera_error_active) {
+    if (static_cast<long>(now - camera_error_until_ms) >= 0) {
+      camera_error_active = false;
+      restorePomodoroFromSnapshot(now);
+    }
+    return;
+  }
+
+  if (!camera_view_active) {
+    return;
+  }
+
+  if (camera_display_check_timeout(now)) {
+    exitCameraView(now, "timeout");
+    return;
+  }
+
+  const CameraDisplayState state = camera_display_state();
+  if (state == CameraDisplayState::Off) {
+    exitCameraView(now, "stopped");
+    return;
+  }
+
+  if (state == CameraDisplayState::Live) {
+    if (camera_render_y >= 240) {
+      if (!camera_display_grab_frame()) {
+        return;
+      }
+      camera_render_y = 0;
+    }
+
+    ui_draw_camera_strip(camera_display_pixels(), camera_render_y, CAMERA_STRIP_HEIGHT);
+    camera_render_y += CAMERA_STRIP_HEIGHT;
+    if (camera_render_y >= 240) {
+      const uint32_t rem = camera_display_remaining_seconds(now);
+      camera_last_overlay_sec = rem;
+      ui_draw_camera_overlay(false, rem, camera_display_temp_deci_c());
+    }
+    return;
+  }
+
+  // Frozen state: finish any in-flight strips so the frozen photo is complete, then tick HUD.
+  if (camera_render_y < 240) {
+    ui_draw_camera_strip(camera_display_pixels(), camera_render_y, CAMERA_STRIP_HEIGHT);
+    camera_render_y += CAMERA_STRIP_HEIGHT;
+    if (camera_render_y >= 240) {
+      const uint32_t rem = camera_display_remaining_seconds(now);
+      camera_last_overlay_sec = rem;
+      ui_draw_camera_overlay(true, rem, 0);
+    }
+    return;
+  }
+
+  const uint32_t rem = camera_display_remaining_seconds(now);
+  if (rem != camera_last_overlay_sec) {
+    camera_last_overlay_sec = rem;
+    ui_draw_camera_overlay(true, rem, 0);
+  }
+}
+
 void beginSessionFeedback(unsigned long now) {
   session_feedback_active = true;
   session_feedback_until_ms = now + SESSION_FEEDBACK_MS;
@@ -218,7 +343,7 @@ void switchSession(unsigned long now) {
 }
 
 void updateIdleScreen(unsigned long now) {
-  if (settings_active || session_feedback_active || running) {
+  if (settings_active || session_feedback_active || camera_view_active || camera_error_active || running) {
     paused_since_ms = now;
     return;
   }
@@ -284,6 +409,46 @@ void handleInput(unsigned long now) {
   if (event != InputEvent::None && break_awaiting_ack) {
     break_awaiting_ack = false;
     Serial.println("Break acknowledged");
+  }
+  if (camera_error_active) {
+    if (event != InputEvent::None) {
+      camera_error_active = false;
+      restorePomodoroFromSnapshot(now);
+    }
+    return;
+  }
+  if (camera_view_active) {
+    if (event == InputEvent::LongPress) {
+      exitCameraView(now, "long_press");
+      return;
+    }
+    if (event == InputEvent::ShortPress) {
+      if (camera_display_state() == CameraDisplayState::Live) {
+        if (camera_display_freeze()) {
+          camera_last_overlay_sec = UINT32_MAX;
+          if (camera_render_y >= 240) {
+            const uint32_t rem = camera_display_remaining_seconds(now);
+            camera_last_overlay_sec = rem;
+            ui_draw_camera_overlay(true, rem, 0);
+          }
+          Serial.printf("Camera view frozen: x=%u y=%u\n", touch.x, touch.y);
+        }
+      } else if (camera_display_state() == CameraDisplayState::Frozen) {
+        const char *err = camera_display_resume(pcm_capture_is_active());
+        if (err != nullptr) {
+          camera_view_active = false;
+          camera_error_active = true;
+          camera_error_until_ms = now + CAMERA_ERROR_DISPLAY_MS;
+          ui_draw_camera_status("Cam Err", err);
+          Serial.printf("Camera view resume failed: %s\n", err);
+        } else {
+          camera_render_y = 240;
+          camera_last_overlay_sec = UINT32_MAX;
+          Serial.printf("Camera view resumed: x=%u y=%u\n", touch.x, touch.y);
+        }
+      }
+    }
+    return;
   }
   if (settings_active) {
     if (event == InputEvent::LongPress) {
@@ -369,15 +534,17 @@ void loop() {
 
   finishSessionFeedbackIfReady(now);
   handleInput(now);
-  if (!session_feedback_active && !settings_active) {
+  updateCameraView(millis());
+  if (!session_feedback_active && !settings_active && !camera_view_active && !camera_error_active) {
     updateCountdown(now);
   }
   updateIdleScreen(now);
   microphone_update(now);
-  if (!settings_active && !session_feedback_active && !idle_screen_active) {
+  if (!settings_active && !session_feedback_active && !idle_screen_active &&
+      !camera_view_active && !camera_error_active) {
     ui_draw_microphone_status(microphone_level_label());
   }
-  if (!settings_active) {
+  if (!settings_active && !camera_view_active && !camera_error_active) {
     printStatusEverySecond(now);
   }
   microphone_print_level(now);

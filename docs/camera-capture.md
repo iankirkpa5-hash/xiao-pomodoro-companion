@@ -1,12 +1,13 @@
 # On-Demand Single-Frame Camera Capture (`feature/camera-capture`)
 
-Status: **Host-verified and headless real-device verified (Round Display detached for repair); Round Display / touch / Pomodoro regression pending display return.** See the [2026-11-21 camera experiment record](experiments/2026-11-21-camera-capture.md).
+Status: **Real-device verified with repaired Round Display attached (Pomodoro, touch, SVGA/PCM coexistence, and on-screen 240×240 viewfinder).** See the [2026-11-21 / 2026-12-10 camera experiment record](experiments/2026-11-21-camera-capture.md).
 
-This experimental branch adds on-demand single-frame JPEG capture over USB serial
-on top of the current `v1.6` Pomodoro + microphone + PCM mainline. It does **not**
-enable the camera at boot, does **not** add camera UI to the Round Display, does
-**not** change microphone thresholds or `platformio.ini`, and does **not** claim
-the `v1.7-camera-test` thermal issue is solved.
+This feature adds on-demand camera capture over USB serial and an opt-in
+240×240 RGB565 viewfinder on the Round Display (`Settings -> Camera`) on top of
+the `v1.6` Pomodoro + microphone + PCM mainline. It does **not** enable the
+camera at boot, does **not** change microphone thresholds or `platformio.ini`,
+and enforces immediate `esp_camera_deinit()` on still capture, viewfinder freeze,
+exit, and auto-timeout.
 
 ## Safety And Thermal Boundaries
 

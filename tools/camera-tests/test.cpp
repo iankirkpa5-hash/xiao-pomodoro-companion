@@ -342,4 +342,71 @@ int main() {
   assert(sendRouted("CAM STREAM STOP 311") == "CAM STOPPED 311 HOST\n");
   assert(!fake_camera.initialized && fake_allocations == 0);
   std::cout << "PASS OV2640 CAM TUNE passive storage, capture application, and live stream updates\n";
+
+  // 9. Round Display 240x240 RGB565 viewfinder lifecycle, immediate deinit on freeze, and timeout.
+  resetCameraTest();
+  assert(camera_display_state() == CameraDisplayState::Off);
+  assert(camera_display_start(true) != nullptr);  // Rejected while PCM is busy.
+  assert(fake_camera.init_calls == 0 && fake_allocations == 0);
+
+  fake_camera.fail_init = true;
+  assert(std::string(camera_display_start(false)) == "INIT_FAILED");
+  assert(!fake_camera.initialized && fake_allocations == 0 &&
+         camera_display_state() == CameraDisplayState::Off);
+
+  resetCameraTest();
+  fake_camera.width = 240;
+  fake_camera.height = 240;
+  fake_camera.format = PIXFORMAT_RGB565;
+  fake_camera.frame_bytes.assign(240 * 240 * 2, 0x5A);
+  assert(camera_display_start(false) == nullptr);
+  assert(camera_display_state() == CameraDisplayState::Live);
+  // Stale loop timestamp earlier than camera_display_start() completion must not underflow-timeout.
+  assert(!camera_display_check_timeout(fake_ms - 100));
+  assert(camera_display_remaining_seconds(fake_ms - 100) == 60);
+  assert(camera_capture_is_active());
+  assert(fake_camera.initialized);
+  assert(fake_camera.last_config.frame_size == FRAMESIZE_240X240);
+  assert(fake_camera.last_config.pixel_format == PIXFORMAT_RGB565);
+  assert(fake_camera.last_config.ledc_channel == LEDC_CHANNEL_1);
+  assert(fake_camera.last_config.ledc_timer == LEDC_TIMER_1);
+  assert(fake_camera.fb_get_calls == 2 && fake_camera.fb_return_calls == 2);
+
+  // Mutual exclusion with USB CAM commands while on-screen viewfinder is active.
+  assert(sendRouted("CAM CAPTURE 400") == "CAM ERROR 400 BUSY\n");
+  assert(sendRouted("CAM STREAM START 401 150") == "CAM ERROR 401 BUSY\n");
+  // Live CAM TUNE applies immediately while viewfinder is active.
+  const int tune_before_display = fake_camera.tune_apply_calls;
+  assert(sendRouted("CAM TUNE SET HMIRROR 1") == "CAM TUNING 0 0 0 0 0 1 0\n");
+  assert(fake_camera.hmirror == 1 && fake_camera.tune_apply_calls > tune_before_display);
+
+  // Grab frame transposes 240x240 RGB565 pixels (dst[y][x] = src[x][y]) and returns camera fb.
+  fake_camera.frame_bytes[(3 * 240 + 7) * 2] = 0x34;
+  fake_camera.frame_bytes[(3 * 240 + 7) * 2 + 1] = 0x12;
+  assert(camera_display_grab_frame());
+  assert(camera_display_pixels() != nullptr);
+  assert(camera_display_pixels()[0] == 0x5A5A);
+  assert(camera_display_pixels()[7 * 240 + 3] == 0x1234);
+  assert(!fake_camera.outstanding_fb);
+
+  // Freeze immediately deinitializes camera hardware while keeping frozen state active.
+  assert(camera_display_freeze());
+  assert(camera_display_state() == CameraDisplayState::Frozen);
+  assert(!fake_camera.initialized && fake_camera.deinit_calls == 1);
+  assert(camera_capture_is_active());
+  assert(sendRouted("CAM CAPTURE 402") == "CAM ERROR 402 BUSY\n");
+
+  // Resume re-initializes camera hardware cleanly.
+  assert(camera_display_resume(false) == nullptr);
+  assert(camera_display_state() == CameraDisplayState::Live);
+  assert(fake_camera.initialized && fake_camera.init_calls == 2);
+
+  // Auto-timeout stops viewfinder, deinitializes hardware, and frees PSRAM.
+  fake_ms += 60000;
+  assert(camera_display_check_timeout(fake_ms));
+  assert(camera_display_state() == CameraDisplayState::Off);
+  assert(!camera_capture_is_active());
+  assert(!fake_camera.initialized && fake_camera.deinit_calls == 2);
+  assert(fake_allocations == 0);
+  std::cout << "PASS Round Display 240x240 RGB565 viewfinder, freeze-deinit, and timeout safety\n";
 }

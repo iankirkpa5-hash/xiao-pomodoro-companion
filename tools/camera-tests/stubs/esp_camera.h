@@ -14,6 +14,7 @@ enum ledc_channel_t { LEDC_CHANNEL_0 = 0, LEDC_CHANNEL_1 = 1 };
 enum ledc_timer_t { LEDC_TIMER_0 = 0, LEDC_TIMER_1 = 1 };
 enum pixformat_t { PIXFORMAT_RGB565 = 0, PIXFORMAT_JPEG = 4 };
 enum framesize_t {
+  FRAMESIZE_240X240 = 4,
   FRAMESIZE_QVGA = 5,
   FRAMESIZE_VGA = 8,
   FRAMESIZE_SVGA = 9,

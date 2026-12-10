@@ -1,8 +1,8 @@
 # On-Demand Camera Capture, Live Preview, And High-Res Still Study
 
-Date: 2026-11-21.
+Date: 2026-11-21 (updated 2026-12-10 with repaired Round Display regression and on-screen viewfinder).
 Branch: `feature/camera-capture`, based on `main` (`5231dec`).
-Status: **Headless real-device verification completed (Round Display detached for repair); Round Display / touch / daily Pomodoro regression pending display return.**
+Status: **Real-device verification completed with repaired Round Display attached (Pomodoro, touch, SVGA camera + PCM coexistence, and 240×240 Round Display live viewfinder + touch freeze verified).**
 
 ## Hardware And Conditions
 
@@ -56,7 +56,25 @@ Status: **Headless real-device verification completed (Round Display detached fo
   - `tools/microphone-monitor/telemetry.test.mjs`: 6/6 PASS
 - Python unit tests: `python3 -m unittest discover -s tools/tests -v` — 64/64 PASS (including 8 camera tests).
 
-## Remaining Before Merging To Daily-Use `main`
+## Post-Repair Round Display Regression & On-Screen Viewfinder (2026-12-10)
 
-- Re-test with the repaired Round Display attached: display rendering, touch short/long press, Settings / Bright / Reset / Stats / NVS, and concurrent microphone / PCM capture regression.
-- Re-check camera warmth under normal/warmer room temperatures if continuous `FAST` preview is used frequently.
+With the repaired Round Display reattached (USB-C `COM11`, OV2640 module attached, `KE` backlight switch ON):
+
+1. **Daily Pomodoro & Boot Verification**:
+   - `hardware_loop.py cycle` (`20261210T140334Z-963c7a42`): build/upload PASS, boot logged `I2C device found: 0x51`, `Display initialized`, NVS preserved (`focus=45 min`, `brightness=60%`, `completed_focus=6`), 30 s capture `PASS_SERIAL_SMOKE` (57 valid rows, 0 I2C errors, 0 mic read errors).
+   - Operator confirmed touch controls (Start/Pause, Settings, Bright, Save) operated normally.
+2. **Camera + PCM Coexistence With Round Display Attached**:
+   - Single-frame SVGA capture (`cam-20261210T140956-598fa412`): `PASS_CAMERA_CAPTURE` (`800×600`, `13,994 B`, `979 ms`, `retries=0`, `i2c_error_count=0`, `buffer_released=true`).
+   - Immediate 3 s PCM recording (`pcm-20261210T141007-b899996b`): `PASS_PCM_TRANSFER` (`48,000/48,000 samples`, `max_frame_gap_ms=10`, `read_errors=0`, `retries=0`, `i2c_error_count=0`).
+   - Post-test 10 s serial check (`20261210T141041Z-e856f448`): `PASS_SERIAL_SMOKE` (20 rows, 0 I2C errors, 0 mic read errors).
+3. **Round Display 240×240 RGB565 Viewfinder (`Settings -> Camera`)**:
+   - Added on-screen live viewfinder (`FRAMESIZE_240X240`, `PIXFORMAT_RGB565`, `10 MHz` XCLK, `LEDC_CHANNEL_1`, strip-rendered in 40-pixel rows so touch and PDM mic polling stay responsive).
+   - Short tap freezes (`SHOT`) and **immediately calls `esp_camera_deinit()`** to cool down; short tap again resumes live preview; long press exits and restores Pomodoro state; 60 s auto-timeout guards both live and frozen states; mutual exclusion blocks overlapping USB `CAM` / `PCM` requests.
+   - Added 16×16 tiled transpose (`dst[y][x] = src[x][y]`) so the rear Sense OV2640 sensor aligns upright and unmirrored with the Round Display's normal 3-o'clock USB-C orientation.
+   - Operator confirmed on real hardware: clear color rendering, upright orientation, responsive short-tap freeze and long-press exit.
+   - Firmware build PASS (`RAM 7.6% / 24,744 B`, `Flash 12.4% / 414,197 B`); `hardware_loop.py cycle` (`20261210T141752Z-aef3eb5a`) `PASS_SERIAL_SMOKE`.
+   - Note: `tools/camera-tests/test.cpp` was extended with Group 9 (viewfinder lifecycle, stale-timestamp underflow guard, transpose, freeze-deinit, timeout), ready to run on Linux/WSL with `g++`.
+
+## Ongoing Notes
+
+- Re-check camera warmth under normal/warmer room temperatures if continuous `FAST` USB preview or repeated 60 s on-screen viewfinder sessions are used frequently.
