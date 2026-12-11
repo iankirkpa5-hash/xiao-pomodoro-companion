@@ -7,15 +7,17 @@
 #include "camera_capture.h"
 #include "pcm_capture.h"
 #if defined(ESP32) || defined(XIAO_ENABLE_WIFI_SERIAL)
+#include "webhook_client.h"
 #include "wifi_status.h"
 #endif
 
 namespace {
-char sc_line[64];
+char sc_line[160];
 size_t sc_line_length = 0;
 bool sc_discard = false;
 bool sc_prefix_is_cam = false;
 bool sc_prefix_is_wifi = false;
+bool sc_prefix_is_webhook = false;
 uint32_t sc_last_rx_ms = 0;
 
 bool startsWithCam(const char *buffer, size_t length) {
@@ -26,6 +28,11 @@ bool startsWithCam(const char *buffer, size_t length) {
 bool startsWithWifi(const char *buffer, size_t length) {
   return length >= 4 && strncmp(buffer, "WIFI", 4) == 0 &&
          (length == 4 || buffer[4] == ' ');
+}
+
+bool startsWithWebhook(const char *buffer, size_t length) {
+  return length >= 7 && strncmp(buffer, "WEBHOOK", 7) == 0 &&
+         (length == 7 || buffer[7] == ' ');
 }
 }  // namespace
 
@@ -40,6 +47,7 @@ void serial_commands_service(bool microphone_ready) {
   if (sc_line_length && now - sc_last_rx_ms > 1000) {
     sc_prefix_is_cam = startsWithCam(sc_line, sc_line_length);
     sc_prefix_is_wifi = startsWithWifi(sc_line, sc_line_length);
+    sc_prefix_is_webhook = startsWithWebhook(sc_line, sc_line_length);
     sc_line_length = 0;
     sc_discard = true;
   }
@@ -54,6 +62,8 @@ void serial_commands_service(bool microphone_ready) {
 #if defined(ESP32) || defined(XIAO_ENABLE_WIFI_SERIAL)
         } else if (sc_prefix_is_wifi) {
           wifi_reject_command();
+        } else if (sc_prefix_is_webhook) {
+          webhook_reject_command();
 #endif
         } else {
           pcm_capture_reject_command();
@@ -63,7 +73,9 @@ void serial_commands_service(bool microphone_ready) {
         if (!pcm_capture_handle_command(sc_line, microphone_ready) &&
             !camera_capture_handle_command(sc_line, pcm_capture_is_active())) {
 #if defined(ESP32) || defined(XIAO_ENABLE_WIFI_SERIAL)
-          wifi_handle_command(sc_line);
+          if (!wifi_handle_command(sc_line)) {
+            webhook_handle_command(sc_line);
+          }
 #endif
         }
       }
@@ -71,6 +83,7 @@ void serial_commands_service(bool microphone_ready) {
       sc_discard = false;
       sc_prefix_is_cam = false;
       sc_prefix_is_wifi = false;
+      sc_prefix_is_webhook = false;
       return;
     }
     if (c == '\r') continue;
@@ -78,6 +91,7 @@ void serial_commands_service(bool microphone_ready) {
       if (!sc_discard) {
         sc_prefix_is_cam = startsWithCam(sc_line, sc_line_length);
         sc_prefix_is_wifi = startsWithWifi(sc_line, sc_line_length);
+        sc_prefix_is_webhook = startsWithWebhook(sc_line, sc_line_length);
       }
       sc_discard = true;
     }

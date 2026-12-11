@@ -10,6 +10,7 @@
 #include "serial_commands.h"
 #include "stats.h"
 #include "ui.h"
+#include "webhook_client.h"
 #include "wifi_status.h"
 
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
@@ -141,6 +142,7 @@ void changeSelectedSetting(unsigned long now) {
     return;
   } else if (settings_selected_item == 5) {
     stats_clear_completed_focus();
+    webhook_emit("STATS_CLEARED", mode, running, remaining_seconds, 0);
     Serial.println("Settings stats cleared");
   } else if (settings_selected_item == 6) {
     saveSettingsAndExit(now);
@@ -441,6 +443,7 @@ void wakeFromIdleToFocus(unsigned long now) {
   setRunning(true);
   restartCountdownAt(now);
   ui_draw_static_pomodoro_home();
+  webhook_emit("FOCUS_STARTED", mode, running, remaining_seconds, stats_completed_focus_count());
   Serial.println("Idle wake to focus");
 }
 
@@ -453,11 +456,19 @@ void updateCountdown(unsigned long now) {
 
   if (isTimerComplete()) {
     Serial.println("Session complete");
-    if (mode == SessionMode::Focus) {
-      const uint32_t completed = stats_increment_completed_focus();
-      Serial.printf("Completed focus sessions=%lu\n", completed);
+    const bool completed_focus = mode == SessionMode::Focus;
+    uint32_t completed_count = stats_completed_focus_count();
+    if (completed_focus) {
+      completed_count = stats_increment_completed_focus();
+      Serial.printf("Completed focus sessions=%lu\n", completed_count);
     }
     switchSession(now);
+    if (completed_focus) {
+      webhook_emit("FOCUS_COMPLETED", mode, running, remaining_seconds, completed_count);
+      webhook_emit("DONE_CHANGED", mode, running, remaining_seconds, completed_count);
+    } else {
+      webhook_emit("BREAK_COMPLETED", mode, running, remaining_seconds, completed_count);
+    }
   }
 }
 
@@ -598,6 +609,11 @@ void handleInput(unsigned long now) {
     if (!running) {
       paused_since_ms = now;
     }
+    const char *toggle_event =
+        mode == SessionMode::Focus
+            ? (running ? "FOCUS_STARTED" : "FOCUS_PAUSED")
+            : (running ? "BREAK_STARTED" : "BREAK_PAUSED");
+    webhook_emit(toggle_event, mode, running, remaining_seconds, stats_completed_focus_count());
 
     Serial.printf("Touch: x=%u y=%u, running=%s\n", touch.x, touch.y, running ? "true" : "false");
   }
@@ -640,6 +656,7 @@ void setup() {
 
   Serial.println("Display initialized");
   wifi_begin();
+  webhook_begin();
 }
 
 void loop() {

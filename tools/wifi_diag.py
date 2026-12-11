@@ -25,6 +25,14 @@ NETCHECK_FAIL_RE = re.compile(
     r"^WIFI NETCHECK FAIL host=(\S+)(?: ip=(\S+))? reason=(\S+) elapsed_ms=(\d+)$"
 )
 NTP_RE = re.compile(r"^WIFI NTP state=(\S+) date=(\S+) time=(\S+)$")
+WEBHOOK_STATUS_RE = re.compile(
+    r"^WEBHOOK STATUS enabled=(yes|no) target=(\S+) sent=(\d+) fail=(\d+) "
+    r"dropped=(\d+) offline_skip=(\d+) last_code=(-?\d+) last_rtt_ms=(\d+) "
+    r"last_event=(\S+)$"
+)
+WEBHOOK_DELIVERY_RE = re.compile(
+    r"^WEBHOOK (SENT|FAIL) event=(\S+) code=(-?\d+) rtt_ms=(\d+)$"
+)
 
 
 def parse_status_line(line):
@@ -109,6 +117,47 @@ def parse_ntp_line(line):
     if text.startswith("WIFI NTP ERR "):
         return {"ok": False, "reason": text.split(" ", 3)[-1]}
     return None
+
+
+def parse_webhook_status_line(line):
+    match = WEBHOOK_STATUS_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    (
+        enabled,
+        target,
+        sent,
+        fail,
+        dropped,
+        offline_skip,
+        last_code,
+        last_rtt_ms,
+        last_event,
+    ) = match.groups()
+    return {
+        "enabled": enabled == "yes",
+        "target": target,
+        "sent": int(sent),
+        "fail": int(fail),
+        "dropped": int(dropped),
+        "offline_skip": int(offline_skip),
+        "last_code": int(last_code),
+        "last_rtt_ms": int(last_rtt_ms),
+        "last_event": last_event,
+    }
+
+
+def parse_webhook_delivery_line(line):
+    match = WEBHOOK_DELIVERY_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    outcome, event_name, code, rtt_ms = match.groups()
+    return {
+        "ok": outcome == "SENT",
+        "event": event_name,
+        "code": int(code),
+        "rtt_ms": int(rtt_ms),
+    }
 
 
 def read_lines_until(port, timeout_s, stop_predicate):
@@ -224,16 +273,101 @@ def run_scan(port, timeout_s):
     return 0 if done_seen[0] else 1
 
 
+def run_webhook_status(port, timeout_s):
+    send_command(port, "WEBHOOK STATUS")
+    lines = read_lines_until(
+        port, timeout_s, lambda line, _: parse_webhook_status_line(line) is not None
+    )
+    for line in reversed(lines):
+        parsed = parse_webhook_status_line(line)
+        if parsed:
+            print(
+                f"Webhook: {'enabled' if parsed['enabled'] else 'disabled'} | "
+                f"target={parsed['target']} | sent={parsed['sent']} fail={parsed['fail']} "
+                f"drop={parsed['dropped']} skip={parsed['offline_skip']} | "
+                f"last={parsed['last_event']} code={parsed['last_code']} ({parsed['last_rtt_ms']} ms)"
+            )
+            return 0
+    print("Timed out waiting for WEBHOOK STATUS", file=sys.stderr)
+    return 1
+
+
+def run_webhook_set(port, url, timeout_s):
+    send_command(port, f"WEBHOOK SET {url}")
+    lines = read_lines_until(
+        port,
+        timeout_s,
+        lambda line, _: line.startswith("WEBHOOK OK SET ") or line.startswith("WEBHOOK ERR "),
+    )
+    for line in reversed(lines):
+        if line.startswith("WEBHOOK "):
+            print(line)
+            return 0 if line.startswith("WEBHOOK OK ") else 1
+    print("Timed out waiting for WEBHOOK SET", file=sys.stderr)
+    return 1
+
+
+def run_webhook_clear(port, timeout_s):
+    send_command(port, "WEBHOOK CLEAR")
+    lines = read_lines_until(
+        port, timeout_s, lambda line, _: line.startswith("WEBHOOK OK CLEARED ")
+    )
+    for line in reversed(lines):
+        if line.startswith("WEBHOOK "):
+            print(line)
+            return 0
+    print("Timed out waiting for WEBHOOK CLEAR", file=sys.stderr)
+    return 1
+
+
+def run_webhook_test(port, timeout_s):
+    send_command(port, "WEBHOOK TEST")
+    lines = read_lines_until(
+        port,
+        timeout_s,
+        lambda line, _: (
+            parse_webhook_delivery_line(line) is not None
+            or line.startswith("WEBHOOK ERR ")
+            or line.startswith("WEBHOOK SKIP ")
+        ),
+    )
+    for line in reversed(lines):
+        delivery = parse_webhook_delivery_line(line)
+        if delivery:
+            print(
+                f"Webhook {'SENT' if delivery['ok'] else 'FAIL'}: "
+                f"event={delivery['event']} code={delivery['code']} rtt={delivery['rtt_ms']} ms"
+            )
+            return 0 if delivery["ok"] else 1
+        if line.startswith("WEBHOOK ERR ") or line.startswith("WEBHOOK SKIP "):
+            print(line)
+            return 1
+    print("Timed out waiting for WEBHOOK TEST delivery", file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="XIAO Wi-Fi / antenna serial diagnostic CLI")
     parser.add_argument("--port", default="COM11", help="Serial port (default: COM11)")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument(
         "action",
-        choices=["status", "scan", "ntp", "netcheck", "reconnect", "all"],
+        choices=[
+            "status",
+            "scan",
+            "ntp",
+            "netcheck",
+            "reconnect",
+            "all",
+            "webhook-status",
+            "webhook-set",
+            "webhook-test",
+            "webhook-clear",
+        ],
         help="Diagnostic action to run",
     )
     parser.add_argument("--host", default=None, help="Optional host for netcheck")
+    parser.add_argument("--url", default=None, help="Target URL for webhook-set")
     args = parser.parse_args(argv)
 
     if serial is None:
@@ -250,6 +384,17 @@ def main(argv=None):
             return run_netcheck(port, args.host, 6.0)
         if args.action == "scan":
             return run_scan(port, 8.0)
+        if args.action == "webhook-status":
+            return run_webhook_status(port, 3.0)
+        if args.action == "webhook-set":
+            if not args.url:
+                print("--url is required for webhook-set", file=sys.stderr)
+                return 2
+            return run_webhook_set(port, args.url, 3.0)
+        if args.action == "webhook-test":
+            return run_webhook_test(port, 6.0)
+        if args.action == "webhook-clear":
+            return run_webhook_clear(port, 3.0)
         if args.action == "reconnect":
             send_command(port, "WIFI RECONNECT")
             lines = read_lines_until(
