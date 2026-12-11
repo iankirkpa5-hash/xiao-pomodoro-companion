@@ -33,6 +33,13 @@ WEBHOOK_STATUS_RE = re.compile(
 WEBHOOK_DELIVERY_RE = re.compile(
     r"^WEBHOOK (SENT|FAIL) event=(\S+) code=(-?\d+) rtt_ms=(\d+)$"
 )
+REMOTE_STATUS_RE = re.compile(
+    r"^REMOTE STATUS http=(up|down) port=(\d+) mdns=(\S+) ip=(\S+) "
+    r"handled=(\d+) rejected=(\d+)$"
+)
+REMOTE_RESULT_RE = re.compile(
+    r"^REMOTE RESULT http=(\d+) ok=(true|false) applied=(true|false) reason=(\S+)$"
+)
 
 
 def parse_status_line(line):
@@ -157,6 +164,34 @@ def parse_webhook_delivery_line(line):
         "event": event_name,
         "code": int(code),
         "rtt_ms": int(rtt_ms),
+    }
+
+
+def parse_remote_status_line(line):
+    match = REMOTE_STATUS_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    http_state, port, mdns, ip, handled, rejected = match.groups()
+    return {
+        "http_up": http_state == "up",
+        "port": int(port),
+        "mdns": mdns,
+        "ip": ip,
+        "handled": int(handled),
+        "rejected": int(rejected),
+    }
+
+
+def parse_remote_result_line(line):
+    match = REMOTE_RESULT_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    http_code, ok, applied, reason = match.groups()
+    return {
+        "http": int(http_code),
+        "ok": ok == "true",
+        "applied": applied == "true",
+        "reason": reason,
     }
 
 
@@ -346,6 +381,49 @@ def run_webhook_test(port, timeout_s):
     return 1
 
 
+def run_remote_status(port, timeout_s):
+    send_command(port, "REMOTE STATUS")
+    lines = read_lines_until(
+        port, timeout_s, lambda line, _: parse_remote_status_line(line) is not None
+    )
+    for line in reversed(lines):
+        parsed = parse_remote_status_line(line)
+        if parsed:
+            print(
+                f"Remote HTTP: {'up' if parsed['http_up'] else 'down'} "
+                f"(http://{parsed['ip']}/ | http://{parsed['mdns']}/) | "
+                f"handled={parsed['handled']} rejected={parsed['rejected']}"
+            )
+            return 0
+    print("Timed out waiting for REMOTE STATUS", file=sys.stderr)
+    return 1
+
+
+def run_remote_cmd(port, cmd_args, timeout_s):
+    send_command(port, f"REMOTE CMD {cmd_args}")
+    lines = read_lines_until(
+        port,
+        timeout_s,
+        lambda line, _: (
+            parse_remote_result_line(line) is not None
+            or line.startswith("REMOTE ERR ")
+        ),
+    )
+    for line in reversed(lines):
+        parsed = parse_remote_result_line(line)
+        if parsed:
+            print(
+                f"Remote Result: HTTP {parsed['http']} ok={parsed['ok']} "
+                f"applied={parsed['applied']} reason={parsed['reason']}"
+            )
+            return 0 if parsed["ok"] else 1
+        if line.startswith("REMOTE ERR "):
+            print(line)
+            return 1
+    print("Timed out waiting for REMOTE RESULT", file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="XIAO Wi-Fi / antenna serial diagnostic CLI")
     parser.add_argument("--port", default="COM11", help="Serial port (default: COM11)")
@@ -363,11 +441,14 @@ def main(argv=None):
             "webhook-set",
             "webhook-test",
             "webhook-clear",
+            "remote-status",
+            "remote-cmd",
         ],
         help="Diagnostic action to run",
     )
     parser.add_argument("--host", default=None, help="Optional host for netcheck")
     parser.add_argument("--url", default=None, help="Target URL for webhook-set")
+    parser.add_argument("--cmd", default=None, help="Action + optional text for remote-cmd")
     args = parser.parse_args(argv)
 
     if serial is None:
@@ -395,6 +476,13 @@ def main(argv=None):
             return run_webhook_test(port, 6.0)
         if args.action == "webhook-clear":
             return run_webhook_clear(port, 3.0)
+        if args.action == "remote-status":
+            return run_remote_status(port, 3.0)
+        if args.action == "remote-cmd":
+            if not args.cmd:
+                print("--cmd is required for remote-cmd", file=sys.stderr)
+                return 2
+            return run_remote_cmd(port, args.cmd, 3.0)
         if args.action == "reconnect":
             send_command(port, "WIFI RECONNECT")
             lines = read_lines_until(

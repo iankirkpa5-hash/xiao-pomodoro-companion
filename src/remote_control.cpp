@@ -1,0 +1,535 @@
+#include "remote_control.h"
+
+#include <ESPmDNS.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <string.h>
+#include "app_state.h"
+#include "config.h"
+#include "microphone.h"
+#include "pomodoro_timer.h"
+#include "stats.h"
+#include "version.h"
+#include "webhook_client.h"
+#include "wifi_status.h"
+
+namespace {
+constexpr uint16_t HTTP_PORT = 80;
+constexpr const char *MDNS_HOSTNAME = "xiao-pomodoro";
+constexpr size_t MAX_BODY_LEN = 256;
+
+WebServer server(HTTP_PORT);
+RemoteDeviceHooks device_hooks = {nullptr, nullptr};
+bool server_started = false;
+bool mdns_started = false;
+uint32_t commands_handled = 0;
+uint32_t commands_rejected = 0;
+
+// Self-contained responsive dashboard stored in Flash (PROGMEM).
+const char DASHBOARD_HTML[] PROGMEM = R"HTML(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XIAO Pomodoro Companion</title>
+<style>
+:root{--bg:#08101c;--card:#101c2e;--border:#233854;--ink:#eef5fb;--muted:#93adc7;--teal:#2696b2;--green:#4aac68;--amber:#f4b654;--red:#e55b52}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);padding:16px;display:flex;justify-content:center}
+.wrap{width:100%;max-width:440px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px}
+.top{display:flex;justify-content:space-between;align-items:center}
+.title{font-size:15px;font-weight:700;letter-spacing:.3px}
+.pill{font-size:12px;padding:3px 9px;border-radius:999px;background:#192c46;color:var(--muted)}
+.pill.ok{background:rgba(74,172,104,.18);color:#7ae29b}
+.clock{text-align:center;padding:12px 0 4px}
+.mode{font-size:14px;color:var(--amber);text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
+.time{font-size:56px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0}
+.sub{font-size:13px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.stat{background:#0b1524;border:1px solid #1b2d45;border-radius:10px;padding:8px;text-align:center}
+.stat b{display:block;font-size:15px;margin-top:2px}
+.stat span{font-size:11px;color:var(--muted)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{flex:1;min-width:86px;border:1px solid var(--border);background:#16263d;color:var(--ink);padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer}
+button:active{transform:scale(.98)}
+button.primary{background:var(--teal);border-color:var(--teal);color:#06121c}
+button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
+.label{font-size:12px;color:var(--muted);margin:10px 0 6px}
+input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.toast{font-size:12px;color:var(--muted);min-height:18px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="top">
+      <div class="title">XIAO Pomodoro</div>
+      <div id="netPill" class="pill">Loading...</div>
+    </div>
+    <div class="clock">
+      <div id="mode" class="mode">--</div>
+      <div id="timer" class="time">--:--</div>
+      <div id="stateLine" class="sub">Screen: --</div>
+    </div>
+    <div class="grid">
+      <div class="stat"><span>Done</span><b id="done">-</b></div>
+      <div class="stat"><span>Mic</span><b id="mic">-</b></div>
+      <div class="stat"><span>RSSI</span><b id="rssi">-</b></div>
+    </div>
+    <div class="grid">
+      <div class="stat"><span>Focus</span><b id="focusMin">-</b></div>
+      <div class="stat"><span>Bright</span><b id="bright">-</b></div>
+      <div class="stat"><span>NTP</span><b id="ntp">-</b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="primary" onclick="sendCmd('START')">Start</button>
+      <button onclick="sendCmd('PAUSE')">Pause</button>
+      <button class="warn" onclick="sendCmd('RESET')">Reset</button>
+    </div>
+    <div class="label">Focus Duration</div>
+    <div class="row">
+      <button onclick="sendCmd('SET_FOCUS_25')">25 min</button>
+      <button onclick="sendCmd('SET_FOCUS_45')">45 min</button>
+      <button onclick="sendCmd('SET_FOCUS_50')">50 min</button>
+    </div>
+    <div class="label">Screen Brightness</div>
+    <div class="row">
+      <button onclick="sendCmd('SET_BRIGHTNESS_30')">30%</button>
+      <button onclick="sendCmd('SET_BRIGHTNESS_60')">60%</button>
+      <button onclick="sendCmd('SET_BRIGHTNESS_100')">100%</button>
+    </div>
+    <div class="label">Show Message on Round Display (ASCII, max 32 chars)</div>
+    <div class="row">
+      <input id="msg" type="text" maxlength="32" placeholder="Take a short break">
+      <button class="primary" style="flex:0 0 auto" onclick="sendMsg()">Send</button>
+    </div>
+    <div class="label">Stats</div>
+    <div class="row">
+      <button class="warn" onclick="sendCmd('CLEAR_STATS')">Clear Done Counter</button>
+    </div>
+  </div>
+  <div id="toast" class="toast">Ready</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+function fmt(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
+async function poll(){
+  try{
+    const res=await fetch('/api/status',{cache:'no-store'});
+    const d=await res.json();
+    $('mode').textContent=d.mode+' · '+(d.running?'RUN':'PAUSE');
+    $('timer').textContent=fmt(d.remaining);
+    $('stateLine').textContent='Screen: '+d.ui_screen+' · '+d.version;
+    $('done').textContent=d.done;
+    $('mic').textContent=d.mic;
+    $('rssi').textContent=d.wifi.rssi+' dBm';
+    $('focusMin').textContent=d.focus_minutes+'m';
+    $('bright').textContent=d.brightness+'%';
+    $('ntp').textContent=d.wifi.ntp_synced?d.wifi.time.slice(11,19):'Syncing';
+    $('netPill').textContent='Wi-Fi OK · Ch '+d.wifi.channel;
+    $('netPill').className='pill ok';
+  }catch(e){
+    $('netPill').textContent='Disconnected';
+    $('netPill').className='pill';
+  }
+}
+async function sendCmd(action,text){
+  $('toast').textContent='Sending '+action+'...';
+  try{
+    const body=text!==undefined?{action,text}:{action};
+    const res=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await res.json();
+    $('toast').textContent=d.ok?(action+': '+(d.applied?'applied':d.reason)):('Rejected: '+(d.reason||d.error));
+    poll();
+  }catch(e){
+    $('toast').textContent='Request failed';
+  }
+}
+function sendMsg(){
+  const t=$('msg').value.trim();
+  if(!t){$('toast').textContent='Enter a message first';return;}
+  sendCmd('SHOW_MESSAGE',t);
+}
+poll();
+setInterval(poll,1000);
+</script>
+</body>
+</html>)HTML";
+
+bool parseActionName(const char *name, RemoteAction &out_action) {
+  if (name == nullptr) {
+    return false;
+  }
+  if (strcmp(name, "START") == 0) {
+    out_action = RemoteAction::Start;
+    return true;
+  }
+  if (strcmp(name, "PAUSE") == 0) {
+    out_action = RemoteAction::Pause;
+    return true;
+  }
+  if (strcmp(name, "RESET") == 0) {
+    out_action = RemoteAction::Reset;
+    return true;
+  }
+  if (strcmp(name, "SET_FOCUS_25") == 0) {
+    out_action = RemoteAction::SetFocus25;
+    return true;
+  }
+  if (strcmp(name, "SET_FOCUS_45") == 0) {
+    out_action = RemoteAction::SetFocus45;
+    return true;
+  }
+  if (strcmp(name, "SET_FOCUS_50") == 0) {
+    out_action = RemoteAction::SetFocus50;
+    return true;
+  }
+  if (strcmp(name, "SET_BRIGHTNESS_30") == 0) {
+    out_action = RemoteAction::SetBrightness30;
+    return true;
+  }
+  if (strcmp(name, "SET_BRIGHTNESS_60") == 0) {
+    out_action = RemoteAction::SetBrightness60;
+    return true;
+  }
+  if (strcmp(name, "SET_BRIGHTNESS_100") == 0) {
+    out_action = RemoteAction::SetBrightness100;
+    return true;
+  }
+  if (strcmp(name, "CLEAR_STATS") == 0) {
+    out_action = RemoteAction::ClearStats;
+    return true;
+  }
+  if (strcmp(name, "SHOW_MESSAGE") == 0) {
+    out_action = RemoteAction::ShowMessage;
+    return true;
+  }
+  return false;
+}
+
+bool sanitizeMessageText(const char *raw, char *out, size_t out_size) {
+  if (raw == nullptr || out_size < 2) {
+    return false;
+  }
+  // Trim leading spaces.
+  while (*raw == ' ') {
+    ++raw;
+  }
+  size_t len = strlen(raw);
+  while (len > 0 && raw[len - 1] == ' ') {
+    --len;
+  }
+  if (len == 0 || len > REMOTE_MESSAGE_MAX_LEN || len >= out_size) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c < 32 || c > 126) {
+      return false;
+    }
+    out[i] = static_cast<char>(c);
+  }
+  out[len] = '\0';
+  return true;
+}
+
+// Minimal bounded JSON string field extractor for flat {"action":"...","text":"..."}.
+bool extractJsonStringField(const char *json, const char *key, char *out, size_t out_size) {
+  if (json == nullptr || key == nullptr || out_size == 0) {
+    return false;
+  }
+  char needle[24];
+  snprintf(needle, sizeof(needle), "\"%s\"", key);
+  const char *pos = strstr(json, needle);
+  if (pos == nullptr) {
+    return false;
+  }
+  pos += strlen(needle);
+  while (*pos == ' ' || *pos == '\t' || *pos == '\r' || *pos == '\n') {
+    ++pos;
+  }
+  if (*pos != ':') {
+    return false;
+  }
+  ++pos;
+  while (*pos == ' ' || *pos == '\t' || *pos == '\r' || *pos == '\n') {
+    ++pos;
+  }
+  if (*pos != '"') {
+    return false;
+  }
+  ++pos;
+
+  size_t out_idx = 0;
+  while (*pos != '\0' && *pos != '"') {
+    char ch = *pos++;
+    if (ch == '\\') {
+      if (*pos == '\0') {
+        return false;
+      }
+      const char esc = *pos++;
+      if (esc == '"' || esc == '\\' || esc == '/') {
+        ch = esc;
+      } else {
+        return false;
+      }
+    }
+    if (out_idx + 1 >= out_size) {
+      return false;
+    }
+    out[out_idx++] = ch;
+  }
+  if (*pos != '"') {
+    return false;
+  }
+  out[out_idx] = '\0';
+  return true;
+}
+
+RemoteCommandResult dispatchCommand(
+    const char *action_str,
+    const char *raw_text,
+    const char *source) {
+  RemoteAction action;
+  if (!parseActionName(action_str, action)) {
+    commands_rejected++;
+    Serial.printf("Remote cmd rejected (%s): unknown_action\n", source);
+    return {400, false, false, "unknown_action"};
+  }
+
+  char clean_msg[REMOTE_MESSAGE_MAX_LEN + 1] = "";
+  if (action == RemoteAction::ShowMessage) {
+    if (!sanitizeMessageText(raw_text, clean_msg, sizeof(clean_msg))) {
+      commands_rejected++;
+      Serial.printf("Remote cmd rejected (%s): invalid_message\n", source);
+      return {400, false, false, "invalid_message"};
+    }
+  }
+
+  if (device_hooks.execute_action == nullptr) {
+    commands_rejected++;
+    return {503, false, false, "uninitialized"};
+  }
+
+  const RemoteCommandResult res =
+      device_hooks.execute_action(action, clean_msg, millis());
+  if (res.ok) {
+    commands_handled++;
+  } else {
+    commands_rejected++;
+  }
+  Serial.printf("Remote cmd (%s) action=%s ok=%s applied=%s reason=%s\n",
+                source,
+                action_str,
+                res.ok ? "true" : "false",
+                res.applied ? "true" : "false",
+                res.reason ? res.reason : "ok");
+  return res;
+}
+
+void sendJsonCorsHeaders() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+}
+
+void handleRoot() {
+  server.send_P(200, "text/html; charset=utf-8", DASHBOARD_HTML);
+}
+
+void handleStatus() {
+  const WifiSnapshot &ws = wifi_snapshot();
+  const WebhookStats wh = webhook_stats();
+  const PomodoroConfig &cfg = config_get();
+  const char *screen =
+      device_hooks.ui_screen_name != nullptr ? device_hooks.ui_screen_name() : "unknown";
+
+  char iso_time[32] = "";
+  if (ws.ntp_synced) {
+    snprintf(iso_time, sizeof(iso_time), "\"%sT%s+08:00\"", ws.local_date, ws.local_time);
+  } else {
+    snprintf(iso_time, sizeof(iso_time), "null");
+  }
+
+  char body[512];
+  snprintf(
+      body,
+      sizeof(body),
+      "{\"device\":\"xiao-pomodoro\",\"version\":\"%s\",\"mode\":\"%s\","
+      "\"running\":%s,\"remaining\":%lu,\"session_seconds\":%lu,\"done\":%lu,"
+      "\"focus_minutes\":%lu,\"brightness\":%lu,\"mic\":\"%s\",\"ui_screen\":\"%s\","
+      "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
+      "\"channel\":%ld,\"ntp_synced\":%s,\"time\":%s},"
+      "\"webhook\":{\"enabled\":%s,\"sent\":%lu,\"fail\":%lu},"
+      "\"remote\":{\"handled\":%lu,\"rejected\":%lu}}",
+      APP_VERSION,
+      modeLabel(),
+      running ? "true" : "false",
+      static_cast<unsigned long>(remaining_seconds),
+      static_cast<unsigned long>(sessionSeconds()),
+      static_cast<unsigned long>(stats_completed_focus_count()),
+      static_cast<unsigned long>(cfg.focus_minutes),
+      static_cast<unsigned long>(cfg.brightness_percent),
+      microphone_level_label(),
+      screen,
+      ws.connected ? "true" : "false",
+      ws.ip,
+      static_cast<long>(ws.rssi_dbm),
+      static_cast<unsigned>(ws.signal_bars),
+      static_cast<long>(ws.channel),
+      ws.ntp_synced ? "true" : "false",
+      iso_time,
+      wh.enabled ? "true" : "false",
+      static_cast<unsigned long>(wh.sent_count),
+      static_cast<unsigned long>(wh.fail_count),
+      static_cast<unsigned long>(commands_handled),
+      static_cast<unsigned long>(commands_rejected));
+
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", body);
+}
+
+void handleCommandOptions() {
+  sendJsonCorsHeaders();
+  server.sendHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.send(204);
+}
+
+void handleCommandPost() {
+  char action_buf[28] = "";
+  char text_buf[REMOTE_MESSAGE_MAX_LEN + 8] = "";
+
+  if (server.hasArg("action")) {
+    const String a = server.arg("action");
+    strncpy(action_buf, a.c_str(), sizeof(action_buf) - 1);
+    if (server.hasArg("text")) {
+      const String t = server.arg("text");
+      strncpy(text_buf, t.c_str(), sizeof(text_buf) - 1);
+    }
+  } else if (server.hasArg("plain")) {
+    const String plain = server.arg("plain");
+    if (plain.length() == 0 || plain.length() > MAX_BODY_LEN) {
+      commands_rejected++;
+      sendJsonCorsHeaders();
+      server.send(400, "application/json",
+                  "{\"ok\":false,\"applied\":false,\"reason\":\"invalid_body\"}");
+      return;
+    }
+    extractJsonStringField(plain.c_str(), "action", action_buf, sizeof(action_buf));
+    extractJsonStringField(plain.c_str(), "text", text_buf, sizeof(text_buf));
+  }
+
+  const RemoteCommandResult res = dispatchCommand(action_buf, text_buf, "http");
+  char resp[160];
+  snprintf(
+      resp,
+      sizeof(resp),
+      "{\"ok\":%s,\"applied\":%s,\"reason\":\"%s\"}",
+      res.ok ? "true" : "false",
+      res.applied ? "true" : "false",
+      res.reason ? res.reason : "ok");
+  sendJsonCorsHeaders();
+  server.send(res.http_status, "application/json", resp);
+}
+
+void handleNotFound() {
+  sendJsonCorsHeaders();
+  server.send(404, "application/json", "{\"ok\":false,\"reason\":\"not_found\"}");
+}
+
+void startServerIfNeeded() {
+  if (!server_started) {
+    server.on("/", HTTP_GET, handleRoot);
+    server.on("/api/status", HTTP_GET, handleStatus);
+    server.on("/api/command", HTTP_OPTIONS, handleCommandOptions);
+    server.on("/api/command", HTTP_POST, handleCommandPost);
+    server.onNotFound(handleNotFound);
+    server.begin();
+    server_started = true;
+    Serial.printf("Remote HTTP server ready http://%s/\n", wifi_snapshot().ip);
+  }
+  if (!mdns_started) {
+    if (MDNS.begin(MDNS_HOSTNAME)) {
+      MDNS.addService("http", "tcp", HTTP_PORT);
+      mdns_started = true;
+      Serial.printf("Remote mDNS ready http://%s.local/\n", MDNS_HOSTNAME);
+    }
+  }
+}
+}  // namespace
+
+void remote_control_begin(const RemoteDeviceHooks &hooks) {
+  device_hooks = hooks;
+}
+
+void remote_control_update(unsigned long now, bool allow_http) {
+  (void)now;
+  if (!wifi_snapshot().connected) {
+    return;
+  }
+  startServerIfNeeded();
+  if (allow_http && server_started) {
+    server.handleClient();
+  }
+}
+
+bool remote_control_handle_command(const char *line) {
+  if (line == nullptr) {
+    return false;
+  }
+  if (strncmp(line, "REMOTE", 6) != 0 || (line[6] != '\0' && line[6] != ' ')) {
+    return false;
+  }
+
+  if (strcmp(line, "REMOTE STATUS") == 0) {
+    const WifiSnapshot &ws = wifi_snapshot();
+    Serial.printf(
+        "REMOTE STATUS http=%s port=%u mdns=%s ip=%s handled=%lu rejected=%lu\n",
+        server_started ? "up" : "down",
+        static_cast<unsigned>(HTTP_PORT),
+        mdns_started ? "xiao-pomodoro.local" : "off",
+        ws.ip,
+        static_cast<unsigned long>(commands_handled),
+        static_cast<unsigned long>(commands_rejected));
+    return true;
+  }
+
+  if (strncmp(line, "REMOTE CMD ", 11) == 0) {
+    const char *rest = line + 11;
+    char action_buf[28] = "";
+    const char *space = strchr(rest, ' ');
+    const char *msg_arg = "";
+    if (space != nullptr) {
+      const size_t alen = static_cast<size_t>(space - rest);
+      if (alen == 0 || alen >= sizeof(action_buf)) {
+        commands_rejected++;
+        Serial.println("REMOTE ERR BAD_CMD");
+        return true;
+      }
+      memcpy(action_buf, rest, alen);
+      action_buf[alen] = '\0';
+      msg_arg = space + 1;
+    } else {
+      strncpy(action_buf, rest, sizeof(action_buf) - 1);
+    }
+
+    const RemoteCommandResult res = dispatchCommand(action_buf, msg_arg, "serial");
+    Serial.printf("REMOTE RESULT http=%u ok=%s applied=%s reason=%s\n",
+                  static_cast<unsigned>(res.http_status),
+                  res.ok ? "true" : "false",
+                  res.applied ? "true" : "false",
+                  res.reason ? res.reason : "ok");
+    return true;
+  }
+
+  Serial.println("REMOTE ERR BAD_CMD");
+  return true;
+}
+
+void remote_control_reject_command() {
+  Serial.println("REMOTE ERR BAD_CMD");
+}

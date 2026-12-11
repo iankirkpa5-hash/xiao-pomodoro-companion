@@ -449,6 +449,76 @@ void ui_draw_session_feedback(SessionMode next_mode, const char *message) {
   resetHomeStatusCaches();
 }
 
+void ui_draw_remote_message(const char *message) {
+  const uint16_t background = color565(5, 10, 18);
+  const uint16_t outer = color565(16, 32, 52);
+  const uint16_t accent = color565(38, 150, 178);
+  const uint16_t face = color565(255, 242, 214);
+  const uint16_t ink = color565(35, 38, 42);
+  const uint16_t muted = color565(110, 118, 126);
+
+  display->fillScreen(background);
+  display->fillCircle(120, 120, 116, outer);
+  display->fillCircle(120, 120, 88, accent);
+  display->fillCircle(120, 120, 64, face);
+
+  display->setTextSize(1);
+  display->setTextColor(accent);
+  display->setCursor(99, 76);
+  display->print("Message");
+
+  const char *text = (message != nullptr && message[0] != '\0') ? message : "";
+  const size_t len = strlen(text);
+  display->setTextColor(ink);
+
+  if (len <= 10) {
+    display->setTextSize(2);
+    const int16_t x = static_cast<int16_t>(120 - static_cast<int>(len) * 6);
+    display->setCursor(x < 60 ? 60 : x, 108);
+    display->print(text);
+  } else if (len <= 16) {
+    display->setTextSize(1);
+    const int16_t x = static_cast<int16_t>(120 - static_cast<int>(len) * 3);
+    display->setCursor(x < 64 ? 64 : x, 112);
+    display->print(text);
+  } else {
+    size_t split = 16;
+    for (size_t i = 16; i > 6; --i) {
+      if (text[i] == ' ') {
+        split = i;
+        break;
+      }
+    }
+    char line1[17] = "";
+    char line2[17] = "";
+    const size_t l1 = split > 16 ? 16 : split;
+    memcpy(line1, text, l1);
+    line1[l1] = '\0';
+
+    const char *rest = text + split;
+    while (*rest == ' ') {
+      ++rest;
+    }
+    strncpy(line2, rest, 16);
+    line2[16] = '\0';
+
+    display->setTextSize(1);
+    const int16_t x1 = static_cast<int16_t>(120 - static_cast<int>(strlen(line1)) * 3);
+    const int16_t x2 = static_cast<int16_t>(120 - static_cast<int>(strlen(line2)) * 3);
+    display->setCursor(x1 < 64 ? 64 : x1, 102);
+    display->print(line1);
+    display->setCursor(x2 < 64 ? 64 : x2, 118);
+    display->print(line2);
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(muted);
+  display->setCursor(78, 148);
+  display->print("Tap to dismiss");
+
+  resetHomeStatusCaches();
+}
+
 void ui_draw_settings(
     uint32_t focus_minutes,
     uint32_t brightness_percent,

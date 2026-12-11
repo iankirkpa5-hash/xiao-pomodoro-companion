@@ -81,6 +81,37 @@ class WifiDiagParserTests(unittest.TestCase):
         err = wifi_diag.parse_ntp_line("WIFI NTP ERR NOT_CONNECTED")
         self.assertEqual(err, {"ok": False, "reason": "NOT_CONNECTED"})
 
+    def test_parse_remote_status_and_result(self):
+        status = wifi_diag.parse_remote_status_line(
+            "REMOTE STATUS http=up port=80 mdns=xiao-pomodoro.local "
+            "ip=10.123.62.160 handled=8 rejected=2"
+        )
+        self.assertEqual(
+            status,
+            {
+                "http_up": True,
+                "port": 80,
+                "mdns": "xiao-pomodoro.local",
+                "ip": "10.123.62.160",
+                "handled": 8,
+                "rejected": 2,
+            },
+        )
+        ok_res = wifi_diag.parse_remote_result_line(
+            "REMOTE RESULT http=200 ok=true applied=true reason=message_shown"
+        )
+        self.assertEqual(
+            ok_res,
+            {"http": 200, "ok": True, "applied": True, "reason": "message_shown"},
+        )
+        err_res = wifi_diag.parse_remote_result_line(
+            "REMOTE RESULT http=400 ok=false applied=false reason=unknown_action"
+        )
+        self.assertEqual(
+            err_res,
+            {"http": 400, "ok": False, "applied": False, "reason": "unknown_action"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

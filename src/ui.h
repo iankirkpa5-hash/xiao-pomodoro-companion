@@ -10,6 +10,7 @@ void ui_apply_brightness(uint32_t brightness_percent);
 void ui_draw_static_pomodoro_home();
 void ui_draw_idle_screen();
 void ui_draw_session_feedback(SessionMode next_mode, const char *message);
+void ui_draw_remote_message(const char *message);
 void ui_draw_settings(
     uint32_t focus_minutes,
     uint32_t brightness_percent,

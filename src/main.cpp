@@ -7,6 +7,7 @@
 #include "pcm_capture.h"
 #include "pomodoro_timer.h"
 #include "prompts.h"
+#include "remote_control.h"
 #include "serial_commands.h"
 #include "stats.h"
 #include "ui.h"
@@ -14,6 +15,7 @@
 #include "wifi_status.h"
 
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
+constexpr uint32_t REMOTE_MESSAGE_DISPLAY_MS = 5000;
 constexpr uint32_t IDLE_SCREEN_DELAY_MS = 60000;
 constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
 constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
@@ -23,6 +25,8 @@ constexpr uint32_t WIFI_VIEW_REFRESH_MS = 1000;
 
 bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
+bool remote_message_active = false;
+unsigned long remote_message_until_ms = 0;
 bool settings_active = false;
 bool wifi_view_active = false;
 unsigned long wifi_view_last_refresh_ms = 0;
@@ -392,6 +396,152 @@ void finishSessionFeedbackIfReady(unsigned long now) {
   }
 }
 
+void finishRemoteMessageIfReady(unsigned long now) {
+  if (!remote_message_active) {
+    return;
+  }
+
+  if (static_cast<long>(now - remote_message_until_ms) >= 0) {
+    remote_message_active = false;
+    paused_since_ms = now;
+    ui_draw_static_pomodoro_home();
+  }
+}
+
+const char *currentUiScreenName() {
+  if (camera_view_active || camera_error_active) return "camera";
+  if (wifi_view_active) return "wifi";
+  if (settings_active) return "settings";
+  if (session_feedback_active) return "feedback";
+  if (remote_message_active) return "message";
+  if (idle_screen_active) return "idle";
+  return "home";
+}
+
+void applyFocusMinutesFromRemote(uint32_t new_focus_minutes, unsigned long now) {
+  const PomodoroConfig &cfg = config_get();
+  const uint32_t old_session_seconds = sessionSeconds();
+  const uint32_t old_remaining_seconds = remaining_seconds;
+  const uint32_t new_focus_seconds = new_focus_minutes * 60UL;
+
+  config_save(new_focus_minutes, cfg.break_minutes, cfg.brightness_percent);
+  if (mode == SessionMode::Focus) {
+    const uint32_t elapsed_seconds =
+        old_session_seconds > old_remaining_seconds
+            ? old_session_seconds - old_remaining_seconds
+            : 0;
+    setCurrentSessionSeconds(new_focus_seconds);
+    if (new_focus_seconds >= old_session_seconds ||
+        old_remaining_seconds > new_focus_seconds) {
+      remaining_seconds =
+          new_focus_seconds > elapsed_seconds ? new_focus_seconds - elapsed_seconds : 0;
+    } else {
+      remaining_seconds = old_remaining_seconds;
+    }
+    if (remaining_seconds == 0) {
+      setRunning(false);
+    }
+    restartCountdownAt(now);
+  }
+  idle_screen_active = false;
+  if (!remote_message_active) {
+    ui_draw_static_pomodoro_home();
+  }
+}
+
+RemoteCommandResult executeRemoteAction(
+    RemoteAction action,
+    const char *message_text,
+    unsigned long now) {
+  // Local state machine has final authority: never interrupt active local menus/views.
+  if (settings_active || camera_view_active || camera_error_active ||
+      wifi_view_active || session_feedback_active) {
+    return {409, false, false, "device_busy"};
+  }
+
+  switch (action) {
+    case RemoteAction::Start: {
+      if (running) {
+        return {200, true, false, "already_running"};
+      }
+      idle_screen_active = false;
+      break_awaiting_ack = false;
+      remote_message_active = false;
+      setRunning(true);
+      restartCountdownAt(now);
+      ui_draw_static_pomodoro_home();
+      webhook_emit(
+          mode == SessionMode::Focus ? "FOCUS_STARTED" : "BREAK_STARTED",
+          mode,
+          running,
+          remaining_seconds,
+          stats_completed_focus_count());
+      return {200, true, true, "started"};
+    }
+    case RemoteAction::Pause: {
+      if (!running) {
+        return {200, true, false, "already_paused"};
+      }
+      setRunning(false);
+      paused_since_ms = now;
+      if (!remote_message_active && !idle_screen_active) {
+        ui_draw_status_text();
+      }
+      webhook_emit(
+          mode == SessionMode::Focus ? "FOCUS_PAUSED" : "BREAK_PAUSED",
+          mode,
+          running,
+          remaining_seconds,
+          stats_completed_focus_count());
+      return {200, true, true, "paused"};
+    }
+    case RemoteAction::Reset: {
+      idle_screen_active = false;
+      break_awaiting_ack = false;
+      remote_message_active = false;
+      mode = SessionMode::Focus;
+      setRunning(false);
+      resetTimerForCurrentSession(now);
+      paused_since_ms = now;
+      ui_draw_static_pomodoro_home();
+      return {200, true, true, "reset"};
+    }
+    case RemoteAction::SetFocus25:
+      applyFocusMinutesFromRemote(25, now);
+      return {200, true, true, "focus_25"};
+    case RemoteAction::SetFocus45:
+      applyFocusMinutesFromRemote(45, now);
+      return {200, true, true, "focus_45"};
+    case RemoteAction::SetFocus50:
+      applyFocusMinutesFromRemote(50, now);
+      return {200, true, true, "focus_50"};
+    case RemoteAction::SetBrightness30:
+    case RemoteAction::SetBrightness60:
+    case RemoteAction::SetBrightness100: {
+      const uint32_t pct = action == RemoteAction::SetBrightness30
+                               ? 30
+                               : (action == RemoteAction::SetBrightness60 ? 60 : 100);
+      const PomodoroConfig &cfg = config_get();
+      config_save(cfg.focus_minutes, cfg.break_minutes, pct);
+      ui_apply_brightness(pct);
+      return {200, true, true, "brightness_updated"};
+    }
+    case RemoteAction::ClearStats:
+      stats_clear_completed_focus();
+      webhook_emit("STATS_CLEARED", mode, running, remaining_seconds, 0);
+      return {200, true, true, "stats_cleared"};
+    case RemoteAction::ShowMessage:
+      idle_screen_active = false;
+      remote_message_active = true;
+      remote_message_until_ms = now + REMOTE_MESSAGE_DISPLAY_MS;
+      paused_since_ms = now;
+      ui_draw_remote_message(message_text);
+      return {200, true, true, "message_shown"};
+    default:
+      return {400, false, false, "unknown_action"};
+  }
+}
+
 void switchSession(unsigned long now) {
   toggleSessionMode();
   setRunning(false);
@@ -406,8 +556,8 @@ void switchSession(unsigned long now) {
 }
 
 void updateIdleScreen(unsigned long now) {
-  if (settings_active || session_feedback_active || wifi_view_active ||
-      camera_view_active || camera_error_active || running) {
+  if (settings_active || session_feedback_active || remote_message_active ||
+      wifi_view_active || camera_view_active || camera_error_active || running) {
     paused_since_ms = now;
     return;
   }
@@ -450,11 +600,12 @@ void wakeFromIdleToFocus(unsigned long now) {
 void updateCountdown(unsigned long now) {
   const bool changed = advanceTimer(now);
 
-  if (changed) {
+  if (changed && !remote_message_active) {
     ui_render_tick();
   }
 
   if (isTimerComplete()) {
+    remote_message_active = false;
     Serial.println("Session complete");
     const bool completed_focus = mode == SessionMode::Focus;
     uint32_t completed_count = stats_completed_focus_count();
@@ -487,6 +638,15 @@ void handleInput(unsigned long now) {
     if (event != InputEvent::None) {
       camera_error_active = false;
       restorePomodoroFromSnapshot(now);
+    }
+    return;
+  }
+  if (remote_message_active) {
+    if (event != InputEvent::None) {
+      remote_message_active = false;
+      paused_since_ms = now;
+      ui_draw_static_pomodoro_home();
+      Serial.println("Remote message dismissed");
     }
     return;
   }
@@ -657,12 +817,14 @@ void setup() {
   Serial.println("Display initialized");
   wifi_begin();
   webhook_begin();
+  remote_control_begin({currentUiScreenName, executeRemoteAction});
 }
 
 void loop() {
   const unsigned long now = millis();
 
   finishSessionFeedbackIfReady(now);
+  finishRemoteMessageIfReady(now);
   handleInput(now);
   updateCameraView(millis());
   updateWifiView(now);
@@ -672,8 +834,8 @@ void loop() {
   }
   updateIdleScreen(now);
   microphone_update(now);
-  if (!settings_active && !session_feedback_active && !idle_screen_active &&
-      !wifi_view_active && !camera_view_active && !camera_error_active) {
+  if (!settings_active && !session_feedback_active && !remote_message_active &&
+      !idle_screen_active && !wifi_view_active && !camera_view_active && !camera_error_active) {
     ui_draw_microphone_status(microphone_level_label());
     ui_draw_wifi_indicator(wifi_snapshot());
   }
@@ -683,4 +845,5 @@ void loop() {
   microphone_print_level(now);
   serial_commands_service(microphone_read_level().ok);
   wifi_update(millis());
+  remote_control_update(millis(), !camera_view_active);
 }

@@ -1,0 +1,45 @@
+#pragma once
+
+#include <Arduino.h>
+#include <stdint.h>
+
+enum class RemoteAction : uint8_t {
+  Start = 0,
+  Pause,
+  Reset,
+  SetFocus25,
+  SetFocus45,
+  SetFocus50,
+  SetBrightness30,
+  SetBrightness60,
+  SetBrightness100,
+  ClearStats,
+  ShowMessage,
+};
+
+struct RemoteCommandResult {
+  uint16_t http_status;
+  bool ok;
+  bool applied;
+  const char *reason;
+};
+
+struct RemoteDeviceHooks {
+  const char *(*ui_screen_name)();
+  RemoteCommandResult (*execute_action)(
+      RemoteAction action,
+      const char *message_text,
+      unsigned long now);
+};
+
+constexpr size_t REMOTE_MESSAGE_MAX_LEN = 32;
+
+// Initialize remote control hooks (HTTP server & mDNS start lazily once Wi-Fi connects).
+void remote_control_begin(const RemoteDeviceHooks &hooks);
+
+// Non-blocking main-loop poll. Pass allow_http=false while camera live view is active.
+void remote_control_update(unsigned long now, bool allow_http);
+
+// Serial command handler for "REMOTE ..." diagnostic / loopback commands.
+bool remote_control_handle_command(const char *line);
+void remote_control_reject_command();
