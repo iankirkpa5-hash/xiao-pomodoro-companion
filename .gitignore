@@ -4,4 +4,6 @@
 test-runs/
 __pycache__/
 *.pyc
+src/wifi_credentials.h
+
 

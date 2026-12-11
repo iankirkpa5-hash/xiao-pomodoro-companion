@@ -10,6 +10,7 @@
 #include "serial_commands.h"
 #include "stats.h"
 #include "ui.h"
+#include "wifi_status.h"
 
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
 constexpr uint32_t IDLE_SCREEN_DELAY_MS = 60000;
@@ -17,10 +18,14 @@ constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
 constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
 constexpr uint32_t CAMERA_ERROR_DISPLAY_MS = 2500;
 constexpr uint8_t CAMERA_MODE_TAP_MAX_Y = 64;
+constexpr uint32_t WIFI_VIEW_REFRESH_MS = 1000;
 
 bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
 bool settings_active = false;
+bool wifi_view_active = false;
+unsigned long wifi_view_last_refresh_ms = 0;
+bool wifi_view_last_scanning = false;
 bool camera_view_active = false;
 bool camera_error_active = false;
 unsigned long camera_error_until_ms = 0;
@@ -45,12 +50,13 @@ uint32_t settings_entry_remaining_seconds = 0;
 
 void saveSettingsAndExit(unsigned long now);
 void enterCameraView(unsigned long now);
+void enterWifiView(unsigned long now);
 
 constexpr uint32_t FOCUS_OPTIONS[] = {25, 45, 50};
 constexpr uint8_t FOCUS_OPTION_COUNT = sizeof(FOCUS_OPTIONS) / sizeof(FOCUS_OPTIONS[0]);
 constexpr uint32_t BRIGHTNESS_OPTIONS[] = {30, 60, 100};
 constexpr uint8_t BRIGHTNESS_OPTION_COUNT = sizeof(BRIGHTNESS_OPTIONS) / sizeof(BRIGHTNESS_OPTIONS[0]);
-constexpr uint8_t SETTINGS_ITEM_COUNT = 6;
+constexpr uint8_t SETTINGS_ITEM_COUNT = 7;
 
 uint8_t focusOptionIndexFor(uint32_t focus_minutes) {
   for (uint8_t i = 0; i < FOCUS_OPTION_COUNT; i++) {
@@ -77,6 +83,7 @@ void drawSettings() {
       FOCUS_OPTIONS[focus_option_index],
       BRIGHTNESS_OPTIONS[brightness_option_index],
       stats_completed_focus_count(),
+      wifi_state_short_label(),
       settings_selected_item);
 }
 
@@ -117,6 +124,9 @@ void changeSelectedSetting(unsigned long now) {
     enterCameraView(now);
     return;
   } else if (settings_selected_item == 3) {
+    enterWifiView(now);
+    return;
+  } else if (settings_selected_item == 4) {
     mode = SessionMode::Focus;
     setRunning(false);
     resetTimerForCurrentSession(now);
@@ -129,10 +139,10 @@ void changeSelectedSetting(unsigned long now) {
     ui_draw_static_pomodoro_home();
     Serial.println("Settings reset");
     return;
-  } else if (settings_selected_item == 4) {
+  } else if (settings_selected_item == 5) {
     stats_clear_completed_focus();
     Serial.println("Settings stats cleared");
-  } else if (settings_selected_item == 5) {
+  } else if (settings_selected_item == 6) {
     saveSettingsAndExit(now);
     Serial.println("Settings save item");
     return;
@@ -224,6 +234,35 @@ void resetCameraFpsCounter(unsigned long now) {
   camera_fps_window_ms = now;
   camera_fps_frames = 0;
   camera_fps_x10 = 0;
+}
+
+void enterWifiView(unsigned long now) {
+  settings_active = false;
+  idle_screen_active = false;
+  wifi_view_active = true;
+  wifi_view_last_refresh_ms = now;
+  wifi_view_last_scanning = wifi_snapshot().scan_in_progress;
+  ui_draw_wifi_status_screen(wifi_snapshot(), true);
+  Serial.println("WiFi view entered");
+}
+
+void exitWifiView(unsigned long now, const char *reason) {
+  wifi_view_active = false;
+  restorePomodoroFromSnapshot(now);
+  Serial.printf("WiFi view exit: %s\n", reason);
+}
+
+void updateWifiView(unsigned long now) {
+  if (!wifi_view_active) {
+    return;
+  }
+  const WifiSnapshot &snap = wifi_snapshot();
+  const bool scan_finished = wifi_view_last_scanning && !snap.scan_in_progress;
+  wifi_view_last_scanning = snap.scan_in_progress;
+  if (scan_finished || now - wifi_view_last_refresh_ms >= WIFI_VIEW_REFRESH_MS) {
+    wifi_view_last_refresh_ms = now;
+    ui_draw_wifi_status_screen(snap, false);
+  }
 }
 
 void enterCameraView(unsigned long now) {
@@ -365,7 +404,8 @@ void switchSession(unsigned long now) {
 }
 
 void updateIdleScreen(unsigned long now) {
-  if (settings_active || session_feedback_active || camera_view_active || camera_error_active || running) {
+  if (settings_active || session_feedback_active || wifi_view_active ||
+      camera_view_active || camera_error_active || running) {
     paused_since_ms = now;
     return;
   }
@@ -436,6 +476,29 @@ void handleInput(unsigned long now) {
     if (event != InputEvent::None) {
       camera_error_active = false;
       restorePomodoroFromSnapshot(now);
+    }
+    return;
+  }
+  if (wifi_view_active) {
+    if (event == InputEvent::LongPress) {
+      exitWifiView(now, "long_press");
+      return;
+    }
+    if (event == InputEvent::ShortPress) {
+      if (touch.x < 120) {
+        wifi_start_scan();
+        wifi_view_last_scanning = wifi_snapshot().scan_in_progress;
+        wifi_view_last_refresh_ms = now;
+        ui_draw_wifi_status_screen(wifi_snapshot(), false);
+        Serial.printf("WiFi view scan tap: x=%u y=%u\n", touch.x, touch.y);
+      } else {
+        ui_draw_wifi_status_screen(wifi_snapshot(), false, "Checking...");
+        wifi_run_netcheck(nullptr);
+        wifi_request_ntp_sync();
+        wifi_view_last_refresh_ms = millis();
+        ui_draw_wifi_status_screen(wifi_snapshot(), false);
+        Serial.printf("WiFi view netcheck tap: x=%u y=%u\n", touch.x, touch.y);
+      }
     }
     return;
   }
@@ -576,6 +639,7 @@ void setup() {
   paused_since_ms = millis();
 
   Serial.println("Display initialized");
+  wifi_begin();
 }
 
 void loop() {
@@ -584,18 +648,22 @@ void loop() {
   finishSessionFeedbackIfReady(now);
   handleInput(now);
   updateCameraView(millis());
-  if (!session_feedback_active && !settings_active && !camera_view_active && !camera_error_active) {
+  updateWifiView(now);
+  if (!session_feedback_active && !settings_active && !wifi_view_active &&
+      !camera_view_active && !camera_error_active) {
     updateCountdown(now);
   }
   updateIdleScreen(now);
   microphone_update(now);
   if (!settings_active && !session_feedback_active && !idle_screen_active &&
-      !camera_view_active && !camera_error_active) {
+      !wifi_view_active && !camera_view_active && !camera_error_active) {
     ui_draw_microphone_status(microphone_level_label());
+    ui_draw_wifi_indicator(wifi_snapshot());
   }
-  if (!settings_active && !camera_view_active && !camera_error_active) {
+  if (!settings_active && !wifi_view_active && !camera_view_active && !camera_error_active) {
     printStatusEverySecond(now);
   }
   microphone_print_level(now);
   serial_commands_service(microphone_read_level().ok);
+  wifi_update(millis());
 }

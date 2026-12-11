@@ -19,6 +19,16 @@ constexpr int BACKLIGHT_CHANNEL = 0;
 uint32_t last_rendered_seconds = UINT32_MAX;
 int last_progress_angle = -90;
 char last_microphone_label[12] = "";
+uint8_t last_wifi_home_state = 255;
+uint8_t last_wifi_home_bars = 255;
+
+void resetHomeStatusCaches() {
+  last_rendered_seconds = UINT32_MAX;
+  last_progress_angle = -90;
+  last_microphone_label[0] = '\0';
+  last_wifi_home_state = 255;
+  last_wifi_home_bars = 255;
+}
 
 Arduino_DataBus *bus = new Arduino_ESP32SPI(
     LCD_DC,
@@ -164,6 +174,207 @@ void ui_draw_microphone_status(const char *label) {
   display->print(last_microphone_label);
 }
 
+void ui_draw_wifi_indicator(const WifiSnapshot &snap) {
+  const uint8_t state_val = static_cast<uint8_t>(snap.state);
+  const uint8_t bars_val = snap.connected ? snap.signal_bars : 0;
+  if (state_val == last_wifi_home_state && bars_val == last_wifi_home_bars) {
+    return;
+  }
+
+  last_wifi_home_state = state_val;
+  last_wifi_home_bars = bars_val;
+
+  const uint16_t warm = color565(244, 182, 84);
+  const uint16_t ink = color565(35, 38, 42);
+  const uint16_t muted = color565(198, 146, 68);
+  const uint16_t ok_color = color565(22, 118, 56);
+
+  display->fillRect(95, 62, 50, 10, warm);
+
+  for (uint8_t i = 0; i < 4; ++i) {
+    const int16_t bar_h = static_cast<int16_t>((i + 1) * 2);
+    const int16_t bar_x = static_cast<int16_t>(98 + i * 3);
+    const int16_t bar_y = static_cast<int16_t>(71 - bar_h);
+    const uint16_t bar_color = (snap.connected && i < bars_val) ? ok_color : muted;
+    display->fillRect(bar_x, bar_y, 2, bar_h, bar_color);
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(snap.connected ? ok_color : ink);
+  display->setCursor(113, 64);
+  if (snap.state == WifiConnState::Connected) {
+    display->print("WiFi");
+  } else if (snap.state == WifiConnState::Connecting ||
+             snap.state == WifiConnState::Reconnecting) {
+    display->print("Join");
+  } else {
+    display->print("Off");
+  }
+}
+
+void ui_draw_wifi_status_screen(
+    const WifiSnapshot &snap,
+    bool full_redraw,
+    const char *busy_net_label) {
+  const uint16_t background = color565(5, 10, 18);
+  const uint16_t outer = color565(16, 32, 52);
+  const uint16_t panel = color565(12, 22, 36);
+  const uint16_t divider = color565(36, 58, 84);
+  const uint16_t white = color565(244, 248, 252);
+  const uint16_t subtle = color565(172, 194, 214);
+  const uint16_t cyan = color565(82, 212, 232);
+  const uint16_t green = color565(74, 212, 118);
+  const uint16_t amber = color565(244, 188, 84);
+  const uint16_t red = color565(238, 92, 82);
+  const uint16_t bar_off = color565(42, 58, 76);
+
+  const uint16_t ring_color =
+      snap.connected ? green
+                     : (snap.state == WifiConnState::Disabled ? subtle : amber);
+
+  if (full_redraw) {
+    display->fillScreen(background);
+    display->fillCircle(120, 120, 116, outer);
+    display->fillCircle(120, 120, 105, ring_color);
+    display->fillCircle(120, 120, 102, panel);
+
+    display->setTextSize(2);
+    display->setTextColor(white);
+    display->setCursor(90, 28);
+    display->print("Wi-Fi");
+
+    display->drawFastHLine(44, 79, 152, divider);
+    display->drawFastHLine(44, 112, 152, divider);
+    display->drawFastHLine(44, 144, 152, divider);
+
+    display->setTextSize(1);
+    display->setTextColor(amber);
+    display->setCursor(58, 184);
+    display->print("L:Scan   R:NetTest");
+    display->setTextColor(subtle);
+    display->setCursor(86, 198);
+    display->print("Hold: Back");
+
+    resetHomeStatusCaches();
+  } else {
+    display->drawCircle(120, 120, 104, ring_color);
+    display->drawCircle(120, 120, 103, ring_color);
+    display->fillRect(58, 52, 128, 25, panel);
+    display->fillRect(42, 83, 156, 26, panel);
+    display->fillRect(42, 116, 156, 26, panel);
+    display->fillRect(42, 148, 156, 28, panel);
+  }
+
+  // Signal bars (4 bars, bottom aligned at y=73)
+  const uint8_t bars = snap.connected ? snap.signal_bars : 0;
+  const uint16_t active_bar_color =
+      bars >= 3 ? green : (bars == 2 ? amber : red);
+  for (uint8_t i = 0; i < 4; ++i) {
+    const int16_t h = static_cast<int16_t>((i + 1) * 4);
+    const int16_t x = static_cast<int16_t>(64 + i * 6);
+    const int16_t y = static_cast<int16_t>(73 - h);
+    display->fillRect(x, y, 4, h, i < bars ? active_bar_color : bar_off);
+  }
+
+  // Connection state + RSSI + channel
+  char line_buf[36];
+  display->setTextSize(1);
+  display->setTextColor(snap.connected ? green : amber);
+  display->setCursor(94, 54);
+  if (snap.connected) {
+    snprintf(line_buf, sizeof(line_buf), "OK  %ld dBm", static_cast<long>(snap.rssi_dbm));
+  } else if (snap.state == WifiConnState::Connecting) {
+    snprintf(line_buf, sizeof(line_buf), "Joining...");
+  } else if (snap.state == WifiConnState::Reconnecting) {
+    snprintf(line_buf, sizeof(line_buf), "Retry #%lu",
+             static_cast<unsigned long>(snap.reconnect_attempts));
+  } else {
+    snprintf(line_buf, sizeof(line_buf), "Disabled");
+  }
+  display->print(line_buf);
+
+  display->setTextColor(subtle);
+  display->setCursor(94, 66);
+  if (snap.connected) {
+    snprintf(line_buf, sizeof(line_buf), "Ch:%ld Drop:%lu",
+             static_cast<long>(snap.channel),
+             static_cast<unsigned long>(snap.disconnect_count));
+  } else if (snap.state == WifiConnState::Disabled) {
+    snprintf(line_buf, sizeof(line_buf), "No creds");
+  } else {
+    snprintf(line_buf, sizeof(line_buf), "Drop:%lu",
+             static_cast<unsigned long>(snap.disconnect_count));
+  }
+  display->print(line_buf);
+
+  // IP & Gateway
+  display->setTextColor(white);
+  display->setCursor(44, 85);
+  snprintf(line_buf, sizeof(line_buf), "IP:  %s", snap.ip);
+  display->print(line_buf);
+
+  display->setTextColor(subtle);
+  display->setCursor(44, 98);
+  snprintf(line_buf, sizeof(line_buf), "GW:  %s", snap.gateway);
+  display->print(line_buf);
+
+  // NTP Time & Date
+  display->setCursor(44, 118);
+  if (snap.ntp_synced) {
+    display->setTextColor(cyan);
+    snprintf(line_buf, sizeof(line_buf), "NTP: %s CST", snap.local_time);
+  } else if (snap.ntp_configured) {
+    display->setTextColor(amber);
+    snprintf(line_buf, sizeof(line_buf), "NTP: Syncing...");
+  } else {
+    display->setTextColor(subtle);
+    snprintf(line_buf, sizeof(line_buf), "NTP: --:--:--");
+  }
+  display->print(line_buf);
+
+  display->setTextColor(subtle);
+  display->setCursor(44, 131);
+  if (snap.ntp_synced) {
+    snprintf(line_buf, sizeof(line_buf), "Day: %s", snap.local_date);
+  } else {
+    snprintf(line_buf, sizeof(line_buf), "Sta: %s", snap.last_status ? snap.last_status : "--");
+  }
+  display->print(line_buf);
+
+  // Antenna scan summary
+  display->setCursor(44, 150);
+  if (snap.scan_in_progress) {
+    display->setTextColor(amber);
+    snprintf(line_buf, sizeof(line_buf), "Scan: Scanning...");
+  } else if (snap.scan_ap_count >= 0) {
+    display->setTextColor(cyan);
+    snprintf(line_buf, sizeof(line_buf), "Scan: %ld APs (%lddB)",
+             static_cast<long>(snap.scan_ap_count),
+             static_cast<long>(snap.scan_best_rssi));
+  } else {
+    display->setTextColor(subtle);
+    snprintf(line_buf, sizeof(line_buf), "Scan: Tap Left");
+  }
+  display->print(line_buf);
+
+  // Internet / DNS / TCP check summary
+  display->setCursor(44, 163);
+  if (busy_net_label != nullptr) {
+    display->setTextColor(amber);
+    snprintf(line_buf, sizeof(line_buf), "Net:  %s", busy_net_label);
+  } else if (snap.net_check_state == WifiNetCheckState::Pass) {
+    display->setTextColor(green);
+    snprintf(line_buf, sizeof(line_buf), "Net:  %s", snap.net_check_detail);
+  } else if (snap.net_check_state == WifiNetCheckState::Fail) {
+    display->setTextColor(red);
+    snprintf(line_buf, sizeof(line_buf), "Net:  %s", snap.net_check_detail);
+  } else {
+    display->setTextColor(subtle);
+    snprintf(line_buf, sizeof(line_buf), "Net:  Tap Right");
+  }
+  display->print(line_buf);
+}
+
 void ui_draw_static_pomodoro_home() {
   const uint16_t background = color565(5, 10, 18);
   const uint16_t outer = color565(16, 32, 52);
@@ -178,9 +389,7 @@ void ui_draw_static_pomodoro_home() {
 
   display->drawCircle(120, 120, 111, color565(56, 72, 94));
   display->drawCircle(120, 120, 112, color565(56, 72, 94));
-  last_progress_angle = -90;
-  last_rendered_seconds = UINT32_MAX;
-  last_microphone_label[0] = '\0';
+  resetHomeStatusCaches();
 
   const int target_angle = progressTargetAngle();
   drawProgressArcSegment(-90, target_angle, color565(228, 244, 250));
@@ -213,9 +422,7 @@ void ui_draw_idle_screen() {
   display->setCursor(84, 144);
   display->print("Tap to focus");
 
-  last_rendered_seconds = UINT32_MAX;
-  last_progress_angle = -90;
-  last_microphone_label[0] = '\0';
+  resetHomeStatusCaches();
 }
 
 void ui_draw_session_feedback(SessionMode next_mode, const char *message) {
@@ -239,15 +446,14 @@ void ui_draw_session_feedback(SessionMode next_mode, const char *message) {
   display->setCursor(next_mode == SessionMode::Break ? 78 : 90, 128);
   display->print(message);
 
-  last_rendered_seconds = UINT32_MAX;
-  last_progress_angle = -90;
-  last_microphone_label[0] = '\0';
+  resetHomeStatusCaches();
 }
 
 void ui_draw_settings(
     uint32_t focus_minutes,
     uint32_t brightness_percent,
     uint32_t completed_focus_count,
+    const char *wifi_label,
     uint8_t selected_item) {
   const uint16_t background = color565(5, 10, 18);
   const uint16_t outer = color565(16, 32, 52);
@@ -262,49 +468,52 @@ void ui_draw_settings(
 
   display->setTextColor(ink);
   display->setTextSize(1);
-  display->setCursor(92, 58);
+  display->setCursor(92, 52);
   display->print("Settings");
 
-  display->setCursor(62, 74);
+  display->setCursor(62, 68);
   display->print(selected_item == 0 ? "> Focus" : "  Focus");
-  display->setCursor(132, 74);
+  display->setCursor(132, 68);
   display->print(focus_minutes);
   display->print(" min");
 
-  display->setCursor(62, 90);
+  display->setCursor(62, 82);
   display->print(selected_item == 1 ? "> Bright" : "  Bright");
-  display->setCursor(132, 90);
+  display->setCursor(132, 82);
   display->print(brightness_percent);
   display->print("%");
 
-  display->setCursor(62, 106);
+  display->setCursor(62, 96);
   display->print(selected_item == 2 ? "> Camera" : "  Camera");
-  display->setCursor(132, 106);
+  display->setCursor(132, 96);
   display->print("Live");
 
-  display->setCursor(62, 122);
-  display->print(selected_item == 3 ? "> Reset" : "  Reset");
+  display->setCursor(62, 110);
+  display->print(selected_item == 3 ? "> Wi-Fi" : "  Wi-Fi");
+  display->setCursor(132, 110);
+  display->print(wifi_label ? wifi_label : "OFF");
+
+  display->setCursor(62, 124);
+  display->print(selected_item == 4 ? "> Reset" : "  Reset");
 
   display->setCursor(62, 138);
-  display->print(selected_item == 4 ? "> Stats" : "  Stats");
+  display->print(selected_item == 5 ? "> Stats" : "  Stats");
   display->setCursor(132, 138);
   display->print("Done ");
   display->print(completed_focus_count);
 
-  display->setCursor(62, 154);
-  display->print(selected_item == 5 ? "> Save" : "  Save");
+  display->setCursor(62, 152);
+  display->print(selected_item == 6 ? "> Save" : "  Save");
 
   display->setTextSize(1);
-  display->setCursor(72, 176);
+  display->setCursor(72, 174);
   display->print("Left switch");
-  display->setCursor(70, 188);
+  display->setCursor(70, 186);
   display->print("Right action");
-  display->setCursor(106, 204);
+  display->setCursor(106, 202);
   display->print(APP_VERSION);
 
-  last_rendered_seconds = UINT32_MAX;
-  last_progress_angle = -90;
-  last_microphone_label[0] = '\0';
+  resetHomeStatusCaches();
 }
 
 void ui_render_tick() {
@@ -415,8 +624,6 @@ void ui_draw_camera_status(const char *title, const char *detail) {
   display->setCursor(74, 126);
   display->print(detail ? detail : "");
 
-  last_rendered_seconds = UINT32_MAX;
-  last_progress_angle = -90;
-  last_microphone_label[0] = '\0';
+  resetHomeStatusCaches();
 }
 

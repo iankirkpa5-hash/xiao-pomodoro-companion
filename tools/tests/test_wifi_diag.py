@@ -1,0 +1,86 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import wifi_diag
+
+
+class WifiDiagParserTests(unittest.TestCase):
+    def test_parse_status_connected_and_offline(self):
+        connected = wifi_diag.parse_status_line(
+            "WIFI STATUS state=connected ip=192.168.43.102 gw=192.168.43.1 "
+            "rssi=-52 bars=4 ch=6 retries=0 drops=1 ntp=synced "
+            "time=2026-12-11T22:45:10 net=ok"
+        )
+        self.assertIsNotNone(connected)
+        self.assertEqual(connected["state"], "connected")
+        self.assertEqual(connected["ip"], "192.168.43.102")
+        self.assertEqual(connected["rssi_dbm"], -52)
+        self.assertEqual(connected["signal_bars"], 4)
+        self.assertEqual(connected["channel"], 6)
+        self.assertEqual(connected["drops"], 1)
+        self.assertEqual(connected["ntp"], "synced")
+        self.assertEqual(connected["net"], "ok")
+
+        offline = wifi_diag.parse_status_line(
+            "WIFI STATUS state=reconnecting ip=-- gw=-- rssi=0 bars=0 "
+            "ch=0 retries=4 drops=0 ntp=off time=----/--/--T--:--:-- net=idle"
+        )
+        self.assertIsNotNone(offline)
+        self.assertEqual(offline["state"], "reconnecting")
+        self.assertEqual(offline["retries"], 4)
+
+    def test_parse_scan_ap_line(self):
+        ap = wifi_diag.parse_scan_ap_line(
+            "WIFI AP 1 rssi=-40 ch=1 enc=WPA/2 ssid=Test_AP_2G"
+        )
+        self.assertEqual(
+            ap,
+            {
+                "rank": 1,
+                "rssi_dbm": -40,
+                "channel": 1,
+                "enc": "WPA/2",
+                "ssid": "Test_AP_2G",
+            },
+        )
+        self.assertIsNone(wifi_diag.parse_scan_ap_line("Pomodoro: Focus 1500s running=false"))
+
+    def test_parse_netcheck_ok_fail_and_err(self):
+        ok = wifi_diag.parse_netcheck_line(
+            "WIFI NETCHECK OK host=www.baidu.com ip=180.101.50.242 port=80 rtt_ms=42"
+        )
+        self.assertEqual(
+            ok,
+            {
+                "ok": True,
+                "host": "www.baidu.com",
+                "ip": "180.101.50.242",
+                "port": 80,
+                "rtt_ms": 42,
+            },
+        )
+        fail = wifi_diag.parse_netcheck_line(
+            "WIFI NETCHECK FAIL host=example.invalid reason=dns elapsed_ms=120"
+        )
+        self.assertEqual(fail["ok"], False)
+        self.assertEqual(fail["reason"], "dns")
+
+        err = wifi_diag.parse_netcheck_line("WIFI NETCHECK ERR NOT_CONNECTED")
+        self.assertEqual(err, {"ok": False, "reason": "NOT_CONNECTED"})
+
+    def test_parse_ntp_line(self):
+        synced = wifi_diag.parse_ntp_line(
+            "WIFI NTP state=synced date=2026-12-11 time=22:50:00"
+        )
+        self.assertEqual(
+            synced,
+            {"ok": True, "state": "synced", "date": "2026-12-11", "time": "22:50:00"},
+        )
+        err = wifi_diag.parse_ntp_line("WIFI NTP ERR NOT_CONNECTED")
+        self.assertEqual(err, {"ok": False, "reason": "NOT_CONNECTED"})
+
+
+if __name__ == "__main__":
+    unittest.main()
