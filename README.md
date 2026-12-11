@@ -177,6 +177,9 @@ Experiment status and future candidates:
 * Wellness prompts when entering Break
 * Session transition feedback
 * Settings screen version display
+* Non-blocking Wi-Fi station status, Round Display signal/IP/NTP page, and async 2.4 GHz antenna scan
+* Non-blocking outbound Pomodoro event webhook (HTTP/HTTPS) with NVS URL config and local receiver
+* Allowlisted LAN remote commands, built-in Web Dashboard (`http://<IP>/`), mDNS (`xiao-pomodoro.local`), and Round Display `SHOW_MESSAGE` overlay
 
 ## Gallery
 
@@ -268,18 +271,24 @@ This project currently uses `COM11` in `platformio.ini`.
 
 ```text
 src/
-+-- main.cpp              # setup and loop orchestration
-+-- app_state.h/.cpp      # Pomodoro state
-+-- pomodoro_timer.h/.cpp # timer logic
-+-- input.h/.cpp          # touch events
-+-- ui.h/.cpp             # display rendering
-+-- config.h/.cpp         # NVS-backed settings
-+-- microphone.h/.cpp     # PDM microphone sound level indicator
-+-- pcm_capture.h/.cpp    # bounded raw PCM recording / USB transfer
-+-- prompts.h/.cpp        # break wellness prompts
-+-- stats.h/.cpp          # completed Focus counter
-+-- version.h             # app version string
-+-- driver.h              # display driver reference/config
++-- main.cpp                     # setup and loop orchestration
++-- app_state.h/.cpp             # Pomodoro state
++-- pomodoro_timer.h/.cpp        # timer logic
++-- input.h/.cpp                 # touch events
++-- ui.h/.cpp                    # display rendering (Pomodoro, Settings, Camera, Wi-Fi, Message)
++-- config.h/.cpp                # NVS-backed settings
++-- microphone.h/.cpp            # PDM microphone sound level indicator
++-- pcm_capture.h/.cpp           # bounded raw PCM recording / USB transfer
++-- camera_capture.h/.cpp        # on-demand OV2640 JPEG capture and Round Display viewfinder
++-- wifi_status.h/.cpp           # non-blocking Wi-Fi STA, NTP sync, 2.4 GHz scan, netcheck
++-- webhook_client.h/.cpp        # non-blocking FreeRTOS outbound event webhook (HTTP/HTTPS)
++-- remote_control.h/.cpp        # allowlisted LAN HTTP API, mDNS, and PROGMEM Web Dashboard
++-- serial_commands.h/.cpp       # shared USB serial command router (PCM/CAM/WIFI/WEBHOOK/REMOTE)
++-- wifi_credentials.example.h   # local Wi-Fi/webhook template (real header is git-ignored)
++-- prompts.h/.cpp               # break wellness prompts
++-- stats.h/.cpp                 # completed Focus counter
++-- version.h                    # app version string
++-- driver.h                     # display driver reference/config
 ```
 
 ## Version Milestones
