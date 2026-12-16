@@ -56,6 +56,7 @@ bool wifi_start_scan();
 bool wifi_run_netcheck(const char *host = nullptr);
 void wifi_request_ntp_sync();
 void wifi_request_reconnect();
+void wifi_yield_radio_if_offline(unsigned long pause_ms);
 
 // Serial command handler for "WIFI ..." commands.
 bool wifi_handle_command(const char *line);

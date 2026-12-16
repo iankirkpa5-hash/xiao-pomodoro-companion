@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "app_state.h"
+#include "ble_service.h"
 #include "camera_capture.h"
 #include "config.h"
 #include "input.h"
@@ -22,6 +23,7 @@ constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
 constexpr uint32_t CAMERA_ERROR_DISPLAY_MS = 2500;
 constexpr uint8_t CAMERA_MODE_TAP_MAX_Y = 64;
 constexpr uint32_t WIFI_VIEW_REFRESH_MS = 1000;
+constexpr uint32_t BLE_VIEW_REFRESH_MS = 1000;
 
 bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
@@ -31,6 +33,9 @@ bool settings_active = false;
 bool wifi_view_active = false;
 unsigned long wifi_view_last_refresh_ms = 0;
 bool wifi_view_last_scanning = false;
+bool ble_view_active = false;
+unsigned long ble_view_last_refresh_ms = 0;
+bool ble_view_last_scanning = false;
 bool camera_view_active = false;
 bool camera_error_active = false;
 unsigned long camera_error_until_ms = 0;
@@ -56,12 +61,13 @@ uint32_t settings_entry_remaining_seconds = 0;
 void saveSettingsAndExit(unsigned long now);
 void enterCameraView(unsigned long now);
 void enterWifiView(unsigned long now);
+void enterBleView(unsigned long now);
 
 constexpr uint32_t FOCUS_OPTIONS[] = {25, 45, 50};
 constexpr uint8_t FOCUS_OPTION_COUNT = sizeof(FOCUS_OPTIONS) / sizeof(FOCUS_OPTIONS[0]);
 constexpr uint32_t BRIGHTNESS_OPTIONS[] = {30, 60, 100};
 constexpr uint8_t BRIGHTNESS_OPTION_COUNT = sizeof(BRIGHTNESS_OPTIONS) / sizeof(BRIGHTNESS_OPTIONS[0]);
-constexpr uint8_t SETTINGS_ITEM_COUNT = 7;
+constexpr uint8_t SETTINGS_ITEM_COUNT = 8;
 
 uint8_t focusOptionIndexFor(uint32_t focus_minutes) {
   for (uint8_t i = 0; i < FOCUS_OPTION_COUNT; i++) {
@@ -89,6 +95,7 @@ void drawSettings() {
       BRIGHTNESS_OPTIONS[brightness_option_index],
       stats_completed_focus_count(),
       wifi_state_short_label(),
+      ble_state_short_label(),
       settings_selected_item);
 }
 
@@ -132,6 +139,9 @@ void changeSelectedSetting(unsigned long now) {
     enterWifiView(now);
     return;
   } else if (settings_selected_item == 4) {
+    enterBleView(now);
+    return;
+  } else if (settings_selected_item == 5) {
     mode = SessionMode::Focus;
     setRunning(false);
     resetTimerForCurrentSession(now);
@@ -144,11 +154,11 @@ void changeSelectedSetting(unsigned long now) {
     ui_draw_static_pomodoro_home();
     Serial.println("Settings reset");
     return;
-  } else if (settings_selected_item == 5) {
+  } else if (settings_selected_item == 6) {
     stats_clear_completed_focus();
     webhook_emit("STATS_CLEARED", mode, running, remaining_seconds, 0);
     Serial.println("Settings stats cleared");
-  } else if (settings_selected_item == 6) {
+  } else if (settings_selected_item == 7) {
     saveSettingsAndExit(now);
     Serial.println("Settings save item");
     return;
@@ -268,6 +278,35 @@ void updateWifiView(unsigned long now) {
   if (scan_finished || now - wifi_view_last_refresh_ms >= WIFI_VIEW_REFRESH_MS) {
     wifi_view_last_refresh_ms = now;
     ui_draw_wifi_status_screen(snap, false);
+  }
+}
+
+void enterBleView(unsigned long now) {
+  settings_active = false;
+  idle_screen_active = false;
+  ble_view_active = true;
+  ble_view_last_refresh_ms = now;
+  ble_view_last_scanning = ble_snapshot().scan_in_progress;
+  ui_draw_ble_status_screen(ble_snapshot(), true);
+  Serial.println("BLE view entered");
+}
+
+void exitBleView(unsigned long now, const char *reason) {
+  ble_view_active = false;
+  restorePomodoroFromSnapshot(now);
+  Serial.printf("BLE view exit: %s\n", reason);
+}
+
+void updateBleView(unsigned long now) {
+  if (!ble_view_active) {
+    return;
+  }
+  const BleSnapshot &snap = ble_snapshot();
+  const bool scan_finished = ble_view_last_scanning && !snap.scan_in_progress;
+  ble_view_last_scanning = snap.scan_in_progress;
+  if (scan_finished || now - ble_view_last_refresh_ms >= BLE_VIEW_REFRESH_MS) {
+    ble_view_last_refresh_ms = now;
+    ui_draw_ble_status_screen(snap, false);
   }
 }
 
@@ -411,6 +450,7 @@ void finishRemoteMessageIfReady(unsigned long now) {
 const char *currentUiScreenName() {
   if (camera_view_active || camera_error_active) return "camera";
   if (wifi_view_active) return "wifi";
+  if (ble_view_active) return "ble";
   if (settings_active) return "settings";
   if (session_feedback_active) return "feedback";
   if (remote_message_active) return "message";
@@ -455,7 +495,7 @@ RemoteCommandResult executeRemoteAction(
     unsigned long now) {
   // Local state machine has final authority: never interrupt active local menus/views.
   if (settings_active || camera_view_active || camera_error_active ||
-      wifi_view_active || session_feedback_active) {
+      wifi_view_active || ble_view_active || session_feedback_active) {
     return {409, false, false, "device_busy"};
   }
 
@@ -557,7 +597,7 @@ void switchSession(unsigned long now) {
 
 void updateIdleScreen(unsigned long now) {
   if (settings_active || session_feedback_active || remote_message_active ||
-      wifi_view_active || camera_view_active || camera_error_active || running) {
+      wifi_view_active || ble_view_active || camera_view_active || camera_error_active || running) {
     paused_since_ms = now;
     return;
   }
@@ -669,6 +709,27 @@ void handleInput(unsigned long now) {
         wifi_view_last_refresh_ms = millis();
         ui_draw_wifi_status_screen(wifi_snapshot(), false);
         Serial.printf("WiFi view netcheck tap: x=%u y=%u\n", touch.x, touch.y);
+      }
+    }
+    return;
+  }
+  if (ble_view_active) {
+    if (event == InputEvent::LongPress) {
+      exitBleView(now, "long_press");
+      return;
+    }
+    if (event == InputEvent::ShortPress) {
+      if (touch.x < 120) {
+        ble_start_scan(3);
+        ble_view_last_scanning = ble_snapshot().scan_in_progress;
+        ble_view_last_refresh_ms = now;
+        ui_draw_ble_status_screen(ble_snapshot(), false);
+        Serial.printf("BLE view scan tap: x=%u y=%u\n", touch.x, touch.y);
+      } else {
+        ble_set_advertising(!ble_snapshot().advertising);
+        ble_view_last_refresh_ms = millis();
+        ui_draw_ble_status_screen(ble_snapshot(), false);
+        Serial.printf("BLE view adv tap: x=%u y=%u\n", touch.x, touch.y);
       }
     }
     return;
@@ -818,6 +879,7 @@ void setup() {
   wifi_begin();
   webhook_begin();
   remote_control_begin({currentUiScreenName, executeRemoteAction});
+  ble_service_begin();
 }
 
 void loop() {
@@ -828,22 +890,26 @@ void loop() {
   handleInput(now);
   updateCameraView(millis());
   updateWifiView(now);
+  updateBleView(now);
   if (!session_feedback_active && !settings_active && !wifi_view_active &&
-      !camera_view_active && !camera_error_active) {
+      !ble_view_active && !camera_view_active && !camera_error_active) {
     updateCountdown(now);
   }
   updateIdleScreen(now);
   microphone_update(now);
   if (!settings_active && !session_feedback_active && !remote_message_active &&
-      !idle_screen_active && !wifi_view_active && !camera_view_active && !camera_error_active) {
+      !idle_screen_active && !wifi_view_active && !ble_view_active &&
+      !camera_view_active && !camera_error_active) {
     ui_draw_microphone_status(microphone_level_label());
     ui_draw_wifi_indicator(wifi_snapshot());
   }
-  if (!settings_active && !wifi_view_active && !camera_view_active && !camera_error_active) {
+  if (!settings_active && !wifi_view_active && !ble_view_active &&
+      !camera_view_active && !camera_error_active) {
     printStatusEverySecond(now);
   }
   microphone_print_level(now);
   serial_commands_service(microphone_read_level().ok);
   wifi_update(millis());
   remote_control_update(millis(), !camera_view_active);
+  ble_service_update(millis());
 }

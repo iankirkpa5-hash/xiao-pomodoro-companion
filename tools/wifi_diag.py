@@ -40,6 +40,12 @@ REMOTE_STATUS_RE = re.compile(
 REMOTE_RESULT_RE = re.compile(
     r"^REMOTE RESULT http=(\d+) ok=(true|false) applied=(true|false) reason=(\S+)$"
 )
+BLE_STATUS_RE = re.compile(
+    r"^BLE STATUS state=(\S+) name=(\S+) clients=(\d+) adv=(on|off) "
+    r"cmds=(\d+) rej=(\d+) scan_count=(-?\d+) best_rssi=(-?\d+)$"
+)
+BLE_SCAN_DONE_RE = re.compile(r"^BLE SCAN DONE count=(\d+) best_rssi=(-?\d+)$")
+BLE_DEV_RE = re.compile(r"^BLE DEV (\d+) rssi=(-?\d+) addr=(\S+) name=(\S+)$")
 
 
 def parse_status_line(line):
@@ -192,6 +198,36 @@ def parse_remote_result_line(line):
         "ok": ok == "true",
         "applied": applied == "true",
         "reason": reason,
+    }
+
+
+def parse_ble_status_line(line):
+    match = BLE_STATUS_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    state, name, clients, adv, cmds, rej, scan_count, best_rssi = match.groups()
+    return {
+        "state": state,
+        "name": name,
+        "clients": int(clients),
+        "adv": adv == "on",
+        "cmds": int(cmds),
+        "rej": int(rej),
+        "scan_count": int(scan_count),
+        "best_rssi": int(best_rssi),
+    }
+
+
+def parse_ble_dev_line(line):
+    match = BLE_DEV_RE.fullmatch(line.strip())
+    if not match:
+        return None
+    rank, rssi, addr, name = match.groups()
+    return {
+        "rank": int(rank),
+        "rssi_dbm": int(rssi),
+        "addr": addr,
+        "name": name,
     }
 
 
@@ -424,6 +460,53 @@ def run_remote_cmd(port, cmd_args, timeout_s):
     return 1
 
 
+def run_ble_status(port, timeout_s):
+    send_command(port, "BLE STATUS")
+    lines = read_lines_until(
+        port, timeout_s, lambda line, _: parse_ble_status_line(line) is not None
+    )
+    for line in reversed(lines):
+        parsed = parse_ble_status_line(line)
+        if parsed:
+            print(
+                f"BLE: {parsed['state']} | name={parsed['name']} | adv={'on' if parsed['adv'] else 'off'} | "
+                f"clients={parsed['clients']} cmds={parsed['cmds']}/{parsed['rej']} | "
+                f"last_scan={parsed['scan_count']} ({parsed['best_rssi']} dBm)"
+            )
+            return 0
+    print("Timed out waiting for BLE STATUS", file=sys.stderr)
+    return 1
+
+
+def run_ble_scan(port, timeout_s):
+    send_command(port, "BLE SCAN")
+    done_seen = [False]
+    expected = [0]
+    seen_devs = [0]
+
+    def done(line, _):
+        if line.startswith("BLE SCAN ERR") or line == "BLE SCAN BUSY":
+            return True
+        m = BLE_SCAN_DONE_RE.fullmatch(line.strip())
+        if m:
+            done_seen[0] = True
+            expected[0] = min(int(m.group(1)), 8)
+            return expected[0] == 0
+        if done_seen[0] and parse_ble_dev_line(line):
+            seen_devs[0] += 1
+            return seen_devs[0] >= expected[0]
+        return False
+
+    lines = read_lines_until(port, timeout_s, done)
+    devs = [p for p in (parse_ble_dev_line(l) for l in lines) if p]
+    for line in lines:
+        if line.startswith("BLE SCAN DONE") or line.startswith("BLE SCAN ERR") or line == "BLE SCAN BUSY":
+            print(line)
+    for dev in devs:
+        print(f"  #{dev['rank']:>2}  {dev['rssi_dbm']:>4} dBm  {dev['addr']}  {dev['name']}")
+    return 0 if done_seen[0] else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="XIAO Wi-Fi / antenna serial diagnostic CLI")
     parser.add_argument("--port", default="COM11", help="Serial port (default: COM11)")
@@ -443,6 +526,10 @@ def main(argv=None):
             "webhook-clear",
             "remote-status",
             "remote-cmd",
+            "ble-status",
+            "ble-scan",
+            "ble-adv-on",
+            "ble-adv-off",
         ],
         help="Diagnostic action to run",
     )
@@ -483,6 +570,18 @@ def main(argv=None):
                 print("--cmd is required for remote-cmd", file=sys.stderr)
                 return 2
             return run_remote_cmd(port, args.cmd, 3.0)
+        if args.action == "ble-status":
+            return run_ble_status(port, 3.0)
+        if args.action == "ble-scan":
+            return run_ble_scan(port, 8.0)
+        if args.action in ("ble-adv-on", "ble-adv-off"):
+            cmd = "BLE ADV ON" if args.action == "ble-adv-on" else "BLE ADV OFF"
+            send_command(port, cmd)
+            lines = read_lines_until(port, 3.0, lambda line, _: line == cmd)
+            for line in lines:
+                if line.startswith("BLE "):
+                    print(line)
+            return 0 if cmd in lines else 1
         if args.action == "reconnect":
             send_command(port, "WIFI RECONNECT")
             lines = read_lines_until(

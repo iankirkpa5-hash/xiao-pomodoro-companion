@@ -5,6 +5,7 @@
 #include <esp_wifi.h>
 #include <string.h>
 #include <time.h>
+#include "ble_service.h"
 
 #if __has_include("wifi_credentials.h")
 #include "wifi_credentials.h"
@@ -323,6 +324,7 @@ uint8_t wifi_rssi_to_bars(int32_t rssi_dbm) {
 void wifi_begin() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(true);
   WiFi.setAutoReconnect(false);
   WiFi.onEvent(
       [](WiFiEvent_t) {
@@ -385,7 +387,7 @@ void wifi_update(unsigned long now) {
   }
 
   snapshot.last_status = statusName(status);
-  if (snapshot.scan_in_progress) {
+  if (snapshot.scan_in_progress || ble_snapshot().scan_in_progress) {
     return;
   }
 
@@ -432,7 +434,16 @@ bool wifi_start_scan() {
   cfg.scan_time.active.max = 150;
   cfg.home_chan_dwell_time = 30;
 
-  const esp_err_t err = esp_wifi_scan_start(&cfg, false);
+  if (!snapshot.connected) {
+    // Abort any pending offline STA association so esp_wifi_scan_start won't hit ESP_ERR_WIFI_STATE.
+    WiFi.disconnect(false, false);
+  }
+
+  esp_err_t err = esp_wifi_scan_start(&cfg, false);
+  if (err == ESP_ERR_WIFI_STATE && !snapshot.connected) {
+    WiFi.disconnect(false, false);
+    err = esp_wifi_scan_start(&cfg, false);
+  }
   if (err == ESP_OK) {
     snapshot.scan_in_progress = true;
     scan_started_ms = millis();
@@ -441,6 +452,17 @@ bool wifi_start_scan() {
   }
   Serial.printf("WIFI SCAN ERR code=%d\n", static_cast<int>(err));
   return false;
+}
+
+void wifi_yield_radio_if_offline(unsigned long pause_ms) {
+  if (snapshot.connected || snapshot.state == WifiConnState::Disabled) {
+    return;
+  }
+  WiFi.disconnect(false, false);
+  const unsigned long until_ms = millis() + pause_ms;
+  if (static_cast<long>(until_ms - next_attempt_ms) > 0) {
+    next_attempt_ms = until_ms;
+  }
 }
 
 bool wifi_run_netcheck(const char *host) {

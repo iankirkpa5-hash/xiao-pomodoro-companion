@@ -375,6 +375,119 @@ void ui_draw_wifi_status_screen(
   display->print(line_buf);
 }
 
+void ui_draw_ble_status_screen(const BleSnapshot &snap, bool full_redraw) {
+  const uint16_t background = color565(5, 10, 18);
+  const uint16_t outer = color565(16, 32, 52);
+  const uint16_t panel = color565(12, 22, 36);
+  const uint16_t divider = color565(36, 58, 84);
+  const uint16_t white = color565(244, 248, 252);
+  const uint16_t subtle = color565(172, 194, 214);
+  const uint16_t blue = color565(82, 168, 248);
+  const uint16_t cyan = color565(82, 212, 232);
+  const uint16_t green = color565(74, 212, 118);
+  const uint16_t amber = color565(244, 188, 84);
+
+  const uint16_t ring_color =
+      snap.connected ? green : (snap.advertising ? blue : subtle);
+
+  if (full_redraw) {
+    display->fillScreen(background);
+    display->fillCircle(120, 120, 116, outer);
+    display->fillCircle(120, 120, 105, ring_color);
+    display->fillCircle(120, 120, 102, panel);
+
+    display->setTextSize(2);
+    display->setTextColor(white);
+    display->setCursor(74, 28);
+    display->print("BLE 5.0");
+
+    display->drawFastHLine(44, 80, 152, divider);
+    display->drawFastHLine(44, 116, 152, divider);
+    display->drawFastHLine(44, 148, 152, divider);
+
+    display->setTextSize(1);
+    display->setTextColor(amber);
+    display->setCursor(54, 184);
+    display->print("L:Scan   R:Adv On/Off");
+    display->setTextColor(subtle);
+    display->setCursor(86, 198);
+    display->print("Hold: Back");
+
+    resetHomeStatusCaches();
+  } else {
+    display->drawCircle(120, 120, 104, ring_color);
+    display->drawCircle(120, 120, 103, ring_color);
+    display->fillRect(42, 54, 156, 24, panel);
+    display->fillRect(42, 84, 156, 29, panel);
+    display->fillRect(42, 120, 156, 25, panel);
+    display->fillRect(42, 152, 156, 26, panel);
+  }
+
+  char line_buf[36];
+  display->setTextSize(1);
+
+  // State & device name
+  display->setCursor(44, 55);
+  display->setTextColor(snap.connected ? green : (snap.advertising ? blue : amber));
+  snprintf(line_buf, sizeof(line_buf), "State: %s", ble_state_short_label());
+  display->print(line_buf);
+
+  display->setCursor(44, 67);
+  display->setTextColor(subtle);
+  snprintf(line_buf, sizeof(line_buf), "Name:  %s", BLE_DEVICE_NAME);
+  display->print(line_buf);
+
+  // Clients & Commands
+  display->setCursor(44, 86);
+  display->setTextColor(white);
+  snprintf(line_buf, sizeof(line_buf), "Link:  %s (Cnt:%lu)",
+           snap.connected ? "Connected" : (snap.advertising ? "Ready" : "Paused"),
+           static_cast<unsigned long>(snap.client_count));
+  display->print(line_buf);
+
+  display->setCursor(44, 99);
+  display->setTextColor(subtle);
+  snprintf(line_buf, sizeof(line_buf), "Cmds:  %lu ok / %lu rej",
+           static_cast<unsigned long>(snap.cmds_handled),
+           static_cast<unsigned long>(snap.cmds_rejected));
+  display->print(line_buf);
+
+  // BLE 2.4 GHz scan summary
+  display->setCursor(44, 122);
+  if (snap.scan_in_progress) {
+    display->setTextColor(amber);
+    snprintf(line_buf, sizeof(line_buf), "Scan:  Scanning 3s...");
+  } else if (snap.scan_dev_count >= 0) {
+    display->setTextColor(cyan);
+    snprintf(line_buf, sizeof(line_buf), "Scan:  %ld devs (%lddB)",
+             static_cast<long>(snap.scan_dev_count),
+             static_cast<long>(snap.scan_best_rssi));
+  } else {
+    display->setTextColor(subtle);
+    snprintf(line_buf, sizeof(line_buf), "Scan:  Tap Left");
+  }
+  display->print(line_buf);
+
+  display->setCursor(44, 134);
+  display->setTextColor(subtle);
+  snprintf(line_buf, sizeof(line_buf), "Top:   %.16s", snap.scan_best_name);
+  display->print(line_buf);
+
+  // Coexistence & last command reason
+  const WifiSnapshot &ws = wifi_snapshot();
+  display->setCursor(44, 154);
+  display->setTextColor(ws.connected ? green : subtle);
+  snprintf(line_buf, sizeof(line_buf), "WiFi:  %s (%ld dBm)",
+           ws.connected ? "Coex OK" : "Offline",
+           static_cast<long>(ws.connected ? ws.rssi_dbm : 0));
+  display->print(line_buf);
+
+  display->setCursor(44, 166);
+  display->setTextColor(subtle);
+  snprintf(line_buf, sizeof(line_buf), "Last:  %.16s", snap.last_cmd_reason);
+  display->print(line_buf);
+}
+
 void ui_draw_static_pomodoro_home() {
   const uint16_t background = color565(5, 10, 18);
   const uint16_t outer = color565(16, 32, 52);
@@ -524,6 +637,7 @@ void ui_draw_settings(
     uint32_t brightness_percent,
     uint32_t completed_focus_count,
     const char *wifi_label,
+    const char *ble_label,
     uint8_t selected_item) {
   const uint16_t background = color565(5, 10, 18);
   const uint16_t outer = color565(16, 32, 52);
@@ -538,49 +652,54 @@ void ui_draw_settings(
 
   display->setTextColor(ink);
   display->setTextSize(1);
-  display->setCursor(92, 52);
+  display->setCursor(92, 48);
   display->print("Settings");
 
-  display->setCursor(62, 68);
+  display->setCursor(62, 64);
   display->print(selected_item == 0 ? "> Focus" : "  Focus");
-  display->setCursor(132, 68);
+  display->setCursor(132, 64);
   display->print(focus_minutes);
   display->print(" min");
 
-  display->setCursor(62, 82);
+  display->setCursor(62, 76);
   display->print(selected_item == 1 ? "> Bright" : "  Bright");
-  display->setCursor(132, 82);
+  display->setCursor(132, 76);
   display->print(brightness_percent);
   display->print("%");
 
-  display->setCursor(62, 96);
+  display->setCursor(62, 88);
   display->print(selected_item == 2 ? "> Camera" : "  Camera");
-  display->setCursor(132, 96);
+  display->setCursor(132, 88);
   display->print("Live");
 
-  display->setCursor(62, 110);
+  display->setCursor(62, 100);
   display->print(selected_item == 3 ? "> Wi-Fi" : "  Wi-Fi");
-  display->setCursor(132, 110);
+  display->setCursor(132, 100);
   display->print(wifi_label ? wifi_label : "OFF");
 
-  display->setCursor(62, 124);
-  display->print(selected_item == 4 ? "> Reset" : "  Reset");
+  display->setCursor(62, 112);
+  display->print(selected_item == 4 ? "> BLE" : "  BLE");
+  display->setCursor(132, 112);
+  display->print(ble_label ? ble_label : "OFF");
 
-  display->setCursor(62, 138);
-  display->print(selected_item == 5 ? "> Stats" : "  Stats");
-  display->setCursor(132, 138);
+  display->setCursor(62, 124);
+  display->print(selected_item == 5 ? "> Reset" : "  Reset");
+
+  display->setCursor(62, 136);
+  display->print(selected_item == 6 ? "> Stats" : "  Stats");
+  display->setCursor(132, 136);
   display->print("Done ");
   display->print(completed_focus_count);
 
-  display->setCursor(62, 152);
-  display->print(selected_item == 6 ? "> Save" : "  Save");
+  display->setCursor(62, 148);
+  display->print(selected_item == 7 ? "> Save" : "  Save");
 
   display->setTextSize(1);
-  display->setCursor(72, 174);
+  display->setCursor(72, 170);
   display->print("Left switch");
-  display->setCursor(70, 186);
+  display->setCursor(70, 182);
   display->print("Right action");
-  display->setCursor(106, 202);
+  display->setCursor(106, 200);
   display->print(APP_VERSION);
 
   resetHomeStatusCaches();

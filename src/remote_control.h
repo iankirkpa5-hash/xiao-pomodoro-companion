@@ -40,6 +40,11 @@ void remote_control_begin(const RemoteDeviceHooks &hooks);
 // Non-blocking main-loop poll. Pass allow_http=false while camera live view is active.
 void remote_control_update(unsigned long now, bool allow_http);
 
+// Shared allowlist command dispatcher (used by HTTP, Serial, and BLE transports).
+// Accepts either plain action text ("START", "SHOW_MESSAGE Hello") or action + text.
+RemoteCommandResult remote_control_dispatch_text(const char *cmd_line, const char *source);
+const char *remote_control_ui_screen_name();
+
 // Serial command handler for "REMOTE ..." diagnostic / loopback commands.
 bool remote_control_handle_command(const char *line);
 void remote_control_reject_command();

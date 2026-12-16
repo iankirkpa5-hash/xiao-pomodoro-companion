@@ -112,6 +112,37 @@ class WifiDiagParserTests(unittest.TestCase):
             {"http": 400, "ok": False, "applied": False, "reason": "unknown_action"},
         )
 
+    def test_parse_ble_status_and_device(self):
+        status = wifi_diag.parse_ble_status_line(
+            "BLE STATUS state=adv name=XIAO-Pomodoro clients=1 adv=on "
+            "cmds=3 rej=1 scan_count=4 best_rssi=-48"
+        )
+        self.assertEqual(
+            status,
+            {
+                "state": "adv",
+                "name": "XIAO-Pomodoro",
+                "clients": 1,
+                "adv": True,
+                "cmds": 3,
+                "rej": 1,
+                "scan_count": 4,
+                "best_rssi": -48,
+            },
+        )
+        dev = wifi_diag.parse_ble_dev_line(
+            "BLE DEV 1 rssi=-48 addr=aa:bb:cc:dd:ee:ff name=Phone_BLE"
+        )
+        self.assertEqual(
+            dev,
+            {
+                "rank": 1,
+                "rssi_dbm": -48,
+                "addr": "aa:bb:cc:dd:ee:ff",
+                "name": "Phone_BLE",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

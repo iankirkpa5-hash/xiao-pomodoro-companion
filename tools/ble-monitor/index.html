@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XIAO Pomodoro BLE 5.0 Companion</title>
+<style>
+:root{--bg:#07101c;--card:#101c2e;--border:#233854;--ink:#eef5fb;--muted:#93adc7;--blue:#52a8f8;--teal:#2696b2;--green:#4aac68;--amber:#f4b654;--red:#e55b52}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);padding:16px;display:flex;justify-content:center}
+.wrap{width:100%;max-width:460px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.title{font-size:15px;font-weight:700;letter-spacing:.3px}
+.pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#192c46;color:var(--muted)}
+.pill.ok{background:rgba(82,168,248,.18);color:#8ac7ff}
+.clock{text-align:center;padding:10px 0 4px}
+.mode{font-size:14px;color:var(--amber);text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
+.time{font-size:56px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0}
+.sub{font-size:13px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.stat{background:#0b1524;border:1px solid #1b2d45;border-radius:10px;padding:8px;text-align:center}
+.stat b{display:block;font-size:15px;margin-top:2px}
+.stat span{font-size:11px;color:var(--muted)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{flex:1;min-width:86px;border:1px solid var(--border);background:#16263d;color:var(--ink);padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--blue);border-color:var(--blue);color:#041221}
+button.teal{background:var(--teal);border-color:var(--teal);color:#06121c}
+button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
+.label{font-size:12px;color:var(--muted);margin:10px 0 6px}
+input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.toast{font-size:12px;color:var(--muted);min-height:18px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="top">
+      <div class="title">XIAO Pomodoro · BLE 5.0</div>
+      <div id="blePill" class="pill">Disconnected</div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnConnect" class="primary" onclick="connectBle()">Connect XIAO (BLE)</button>
+      <button id="btnDisconnect" onclick="disconnectBle()" disabled>Disconnect</button>
+    </div>
+    <div class="clock">
+      <div id="mode" class="mode">--</div>
+      <div id="timer" class="time">--:--</div>
+      <div id="stateLine" class="sub">No hotspot required · Web Bluetooth</div>
+    </div>
+    <div class="grid">
+      <div class="stat"><span>Done</span><b id="done">-</b></div>
+      <div class="stat"><span>Mic</span><b id="mic">-</b></div>
+      <div class="stat"><span>Wi-Fi</span><b id="wifi">-</b></div>
+    </div>
+    <div class="grid">
+      <div class="stat"><span>Focus</span><b id="focusMin">-</b></div>
+      <div class="stat"><span>Bright</span><b id="bright">-</b></div>
+      <div class="stat"><span>NTP</span><b id="ntp">-</b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="teal cmd" onclick="sendCmd('START')" disabled>Start</button>
+      <button class="cmd" onclick="sendCmd('PAUSE')" disabled>Pause</button>
+      <button class="warn cmd" onclick="sendCmd('RESET')" disabled>Reset</button>
+    </div>
+    <div class="label">Focus Duration</div>
+    <div class="row">
+      <button class="cmd" onclick="sendCmd('SET_FOCUS_25')" disabled>25 min</button>
+      <button class="cmd" onclick="sendCmd('SET_FOCUS_45')" disabled>45 min</button>
+      <button class="cmd" onclick="sendCmd('SET_FOCUS_50')" disabled>50 min</button>
+    </div>
+    <div class="label">Screen Brightness</div>
+    <div class="row">
+      <button class="cmd" onclick="sendCmd('SET_BRIGHTNESS_30')" disabled>30%</button>
+      <button class="cmd" onclick="sendCmd('SET_BRIGHTNESS_60')" disabled>60%</button>
+      <button class="cmd" onclick="sendCmd('SET_BRIGHTNESS_100')" disabled>100%</button>
+    </div>
+    <div class="label">Show Message on Round Display (ASCII, max 32 chars)</div>
+    <div class="row">
+      <input id="msg" type="text" maxlength="32" placeholder="Hello via BLE 5.0!">
+      <button class="primary cmd" style="flex:0 0 auto" onclick="sendMsg()" disabled>Send</button>
+    </div>
+    <div class="label">Stats</div>
+    <div class="row">
+      <button class="warn cmd" onclick="sendCmd('CLEAR_STATS')" disabled>Clear Done Counter</button>
+    </div>
+  </div>
+  <div id="toast" class="toast">Use Chrome / Edge on desktop or Android (no Wi-Fi hotspot needed)</div>
+</div>
+<script>
+const SERVICE_UUID = '7869616f-706f-4d6f-8001-000000000001';
+const STATUS_UUID  = '7869616f-706f-4d6f-8001-000000000002';
+const COMMAND_UUID = '7869616f-706f-4d6f-8001-000000000003';
+const RESULT_UUID  = '7869616f-706f-4d6f-8001-000000000004';
+
+const $ = id => document.getElementById(id);
+const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+let bleDevice = null;
+let commandChar = null;
+
+function fmt(s){
+  const m = Math.floor(s / 60), r = s % 60;
+  return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+}
+
+function setConnectedUi(connected){
+  $('btnConnect').disabled = connected;
+  $('btnDisconnect').disabled = !connected;
+  document.querySelectorAll('.cmd').forEach(b => b.disabled = !connected);
+  $('blePill').textContent = connected ? 'BLE Connected' : 'Disconnected';
+  $('blePill').className = connected ? 'pill ok' : 'pill';
+}
+
+function renderStatus(text){
+  try{
+    const d = JSON.parse(text);
+    $('mode').textContent = d.m + ' · ' + (d.r ? 'RUN' : 'PAUSE');
+    $('timer').textContent = fmt(d.rem);
+    $('stateLine').textContent = 'Screen: ' + d.sc + ' · BLE Live 1Hz';
+    $('done').textContent = d.d;
+    $('mic').textContent = d.mic;
+    $('wifi').textContent = d.w ? (d.rssi + ' dBm') : 'Off';
+    $('focusMin').textContent = d.f + 'm';
+    $('bright').textContent = d.b + '%';
+    $('ntp').textContent = d.t;
+  }catch(e){
+    $('toast').textContent = 'Status parse error: ' + text;
+  }
+}
+
+async function connectBle(){
+  if (!navigator.bluetooth){
+    $('toast').textContent = 'Web Bluetooth is not supported in this browser (use Chrome/Edge).';
+    return;
+  }
+  try{
+    $('toast').textContent = 'Scanning for XIAO-Pomodoro...';
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'XIAO-Pomodoro' }, { services: [SERVICE_UUID] }],
+      optionalServices: [SERVICE_UUID],
+    });
+    bleDevice.addEventListener('gattserverdisconnected', () => {
+      commandChar = null;
+      setConnectedUi(false);
+      $('toast').textContent = 'BLE disconnected';
+    });
+
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const statusChar = await service.getCharacteristic(STATUS_UUID);
+    commandChar = await service.getCharacteristic(COMMAND_UUID);
+    const resultChar = await service.getCharacteristic(RESULT_UUID);
+
+    statusChar.addEventListener('characteristicvaluechanged', e => {
+      renderStatus(dec.decode(e.target.value));
+    });
+    await statusChar.startNotifications();
+    renderStatus(dec.decode(await statusChar.readValue()));
+
+    resultChar.addEventListener('characteristicvaluechanged', e => {
+      const text = dec.decode(e.target.value);
+      try{
+        const r = JSON.parse(text);
+        $('toast').textContent = r.ok
+          ? ('BLE OK: ' + (r.applied ? r.reason : ('noop · ' + r.reason)))
+          : ('BLE Rejected: ' + r.reason);
+      }catch(_){
+        $('toast').textContent = text;
+      }
+    });
+    await resultChar.startNotifications();
+
+    setConnectedUi(true);
+    $('toast').textContent = 'Connected to XIAO-Pomodoro via BLE 5.0';
+  }catch(e){
+    $('toast').textContent = 'BLE error: ' + e.message;
+  }
+}
+
+function disconnectBle(){
+  if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected){
+    bleDevice.gatt.disconnect();
+  }
+}
+
+async function sendCmd(cmdText){
+  if (!commandChar){
+    $('toast').textContent = 'Not connected';
+    return;
+  }
+  try{
+    $('toast').textContent = 'Sending ' + cmdText + '...';
+    await commandChar.writeValue(enc.encode(cmdText));
+  }catch(e){
+    $('toast').textContent = 'Write error: ' + e.message;
+  }
+}
+
+function sendMsg(){
+  const t = $('msg').value.trim();
+  if (!t){
+    $('toast').textContent = 'Enter a message first';
+    return;
+  }
+  sendCmd('SHOW_MESSAGE ' + t);
+}
+</script>
+</body>
+</html>

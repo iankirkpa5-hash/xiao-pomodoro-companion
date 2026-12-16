@@ -477,6 +477,33 @@ void remote_control_update(unsigned long now, bool allow_http) {
   }
 }
 
+RemoteCommandResult remote_control_dispatch_text(const char *cmd_line, const char *source) {
+  if (cmd_line == nullptr || cmd_line[0] == '\0') {
+    commands_rejected++;
+    return {400, false, false, "empty_command"};
+  }
+  char action_buf[28] = "";
+  const char *space = strchr(cmd_line, ' ');
+  const char *msg_arg = "";
+  if (space != nullptr) {
+    const size_t alen = static_cast<size_t>(space - cmd_line);
+    if (alen == 0 || alen >= sizeof(action_buf)) {
+      commands_rejected++;
+      return {400, false, false, "unknown_action"};
+    }
+    memcpy(action_buf, cmd_line, alen);
+    action_buf[alen] = '\0';
+    msg_arg = space + 1;
+  } else {
+    strncpy(action_buf, cmd_line, sizeof(action_buf) - 1);
+  }
+  return dispatchCommand(action_buf, msg_arg, source ? source : "unknown");
+}
+
+const char *remote_control_ui_screen_name() {
+  return device_hooks.ui_screen_name != nullptr ? device_hooks.ui_screen_name() : "unknown";
+}
+
 bool remote_control_handle_command(const char *line) {
   if (line == nullptr) {
     return false;
@@ -499,25 +526,7 @@ bool remote_control_handle_command(const char *line) {
   }
 
   if (strncmp(line, "REMOTE CMD ", 11) == 0) {
-    const char *rest = line + 11;
-    char action_buf[28] = "";
-    const char *space = strchr(rest, ' ');
-    const char *msg_arg = "";
-    if (space != nullptr) {
-      const size_t alen = static_cast<size_t>(space - rest);
-      if (alen == 0 || alen >= sizeof(action_buf)) {
-        commands_rejected++;
-        Serial.println("REMOTE ERR BAD_CMD");
-        return true;
-      }
-      memcpy(action_buf, rest, alen);
-      action_buf[alen] = '\0';
-      msg_arg = space + 1;
-    } else {
-      strncpy(action_buf, rest, sizeof(action_buf) - 1);
-    }
-
-    const RemoteCommandResult res = dispatchCommand(action_buf, msg_arg, "serial");
+    const RemoteCommandResult res = remote_control_dispatch_text(line + 11, "serial");
     Serial.printf("REMOTE RESULT http=%u ok=%s applied=%s reason=%s\n",
                   static_cast<unsigned>(res.http_status),
                   res.ok ? "true" : "false",
