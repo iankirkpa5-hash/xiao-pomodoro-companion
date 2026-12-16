@@ -25,6 +25,7 @@ constexpr unsigned long BLE_ADV_RESTART_DELAY_MS = 250;
 constexpr int MAX_SCAN_DEVICES = 8;
 constexpr int MAX_SCAN_TRACK = 32;
 constexpr size_t MAX_BLE_CMD_LEN = 64;
+constexpr size_t MAX_BLE_PROV_LEN = 112;
 
 struct BleScanEntry {
   int32_t rssi;
@@ -38,6 +39,7 @@ BLEServer *ble_server = nullptr;
 BLECharacteristic *status_char = nullptr;
 BLECharacteristic *command_char = nullptr;
 BLECharacteristic *result_char = nullptr;
+BLECharacteristic *wifi_prov_char = nullptr;
 BLEScan *ble_scanner = nullptr;
 
 BleSnapshot snapshot = {
@@ -57,6 +59,11 @@ BleSnapshot snapshot = {
 // Shared state written from Bluedroid BTC task, consumed safely on main loop().
 volatile bool pending_cmd_flag = false;
 char pending_cmd_buf[MAX_BLE_CMD_LEN + 1] = "";
+
+volatile bool pending_prov_flag = false;
+char pending_prov_buf[MAX_BLE_PROV_LEN + 1] = "";
+bool prov_waiting_scan = false;
+uint32_t prov_scan_seq_before = 0;
 
 volatile bool adv_restart_needed = false;
 unsigned long adv_restart_at_ms = 0;
@@ -99,7 +106,8 @@ void buildCompactStatusJson(char *out, size_t out_size) {
       out,
       out_size,
       "{\"m\":\"%s\",\"r\":%s,\"rem\":%lu,\"d\":%lu,\"f\":%lu,\"b\":%lu,"
-      "\"mic\":\"%s\",\"sc\":\"%s\",\"w\":%s,\"rssi\":%ld,\"t\":\"%s\"}",
+      "\"mic\":\"%s\",\"sc\":\"%s\",\"w\":%s,\"ws\":\"%s\",\"ip\":\"%s\","
+      "\"src\":\"%s\",\"rssi\":%ld,\"t\":\"%s\"}",
       modeLabel(),
       running ? "true" : "false",
       static_cast<unsigned long>(remaining_seconds),
@@ -109,6 +117,9 @@ void buildCompactStatusJson(char *out, size_t out_size) {
       microphone_level_label(),
       remote_control_ui_screen_name(),
       ws.connected ? "true" : "false",
+      wifi_state_short_label(),
+      ws.ip,
+      ws.cred_source ? ws.cred_source : "none",
       static_cast<long>(ws.connected ? ws.rssi_dbm : 0),
       ws.ntp_synced ? ws.local_time : "--:--:--");
 }
@@ -163,6 +174,40 @@ class XiaoCommandCallbacks : public BLECharacteristicCallbacks {
     taskEXIT_CRITICAL(&ble_mux);
   }
 };
+
+class XiaoWifiProvCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *pCharacteristic) override {
+    const std::string val = pCharacteristic->getValue();
+    if (val.empty()) {
+      return;
+    }
+    size_t len = val.size();
+    if (len > MAX_BLE_PROV_LEN) {
+      len = MAX_BLE_PROV_LEN;
+    }
+    while (len > 0 && (val[len - 1] == '\r' || val[len - 1] == '\0')) {
+      --len;
+    }
+    if (len == 0) {
+      return;
+    }
+    taskENTER_CRITICAL(&ble_mux);
+    memcpy(pending_prov_buf, val.data(), len);
+    pending_prov_buf[len] = '\0';
+    pending_prov_flag = true;
+    taskEXIT_CRITICAL(&ble_mux);
+  }
+};
+
+void notifyWifiProvJson(const char *json_str) {
+  if (wifi_prov_char == nullptr || json_str == nullptr) {
+    return;
+  }
+  wifi_prov_char->setValue(json_str);
+  if (snapshot.connected) {
+    wifi_prov_char->notify();
+  }
+}
 
 class XiaoAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
@@ -289,7 +334,15 @@ void ble_service_begin() {
   result_char->addDescriptor(new BLE2902());
   result_char->setValue("{\"ok\":true,\"applied\":false,\"reason\":\"ready\"}");
 
-  char init_status[180];
+  wifi_prov_char = service->createCharacteristic(
+      BLE_WIFI_PROV_CHAR_UUID,
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
+          BLECharacteristic::PROPERTY_WRITE_NR | BLECharacteristic::PROPERTY_NOTIFY);
+  wifi_prov_char->addDescriptor(new BLE2902());
+  wifi_prov_char->setCallbacks(new XiaoWifiProvCallbacks());
+  wifi_prov_char->setValue("{\"t\":\"cfg\",\"ok\":true,\"msg\":\"ready\"}");
+
+  char init_status[220];
   buildCompactStatusJson(init_status, sizeof(init_status));
   status_char->setValue(init_status);
 
@@ -333,7 +386,7 @@ void ble_service_update(unsigned long now) {
   if (log_conn) {
     Serial.printf("BLE %s\n", is_conn ? "connected" : "disconnected");
     if (is_conn && status_char != nullptr) {
-      char status_json[180];
+      char status_json[220];
       buildCompactStatusJson(status_json, sizeof(status_json));
       status_char->setValue(status_json);
       status_char->notify();
@@ -393,11 +446,65 @@ void ble_service_update(unsigned long now) {
       }
     }
     if (snapshot.connected && status_char != nullptr) {
-      char status_json[180];
+      char status_json[220];
       buildCompactStatusJson(status_json, sizeof(status_json));
       status_char->setValue(status_json);
       status_char->notify();
       last_notify_ms = now;
+    }
+  }
+
+  // 3b. Process queued BLE Wi-Fi provisioning command safely on main loop.
+  char prov_copy[MAX_BLE_PROV_LEN + 1] = "";
+  bool has_prov = false;
+  taskENTER_CRITICAL(&ble_mux);
+  if (pending_prov_flag) {
+    strncpy(prov_copy, pending_prov_buf, sizeof(prov_copy) - 1);
+    prov_copy[sizeof(prov_copy) - 1] = '\0';
+    memset(pending_prov_buf, 0, sizeof(pending_prov_buf));
+    pending_prov_flag = false;
+    has_prov = true;
+  }
+  taskEXIT_CRITICAL(&ble_mux);
+
+  if (has_prov) {
+    if (strcmp(prov_copy, "SCAN") == 0) {
+      prov_scan_seq_before = wifi_snapshot().scan_seq;
+      if (wifi_start_scan()) {
+        prov_waiting_scan = true;
+        notifyWifiProvJson("{\"t\":\"cfg\",\"ok\":true,\"msg\":\"Scanning 2.4 GHz...\"}");
+      } else {
+        notifyWifiProvJson("{\"t\":\"cfg\",\"ok\":false,\"msg\":\"scan_busy\"}");
+      }
+    } else if (strcmp(prov_copy, "CLEAR") == 0) {
+      wifi_clear_saved_credentials();
+      notifyWifiProvJson("{\"t\":\"cfg\",\"ok\":true,\"msg\":\"Cleared NVS Wi-Fi\"}");
+    } else if (strncmp(prov_copy, "SET\n", 4) == 0) {
+      char *ssid_part = prov_copy + 4;
+      char *nl = strchr(ssid_part, '\n');
+      const char *pass_part = "";
+      if (nl != nullptr) {
+        *nl = '\0';
+        pass_part = nl + 1;
+      }
+      char err_msg[32] = "";
+      const bool ok = wifi_set_credentials(ssid_part, pass_part, err_msg, sizeof(err_msg));
+      char resp[96];
+      snprintf(resp, sizeof(resp), "{\"t\":\"cfg\",\"ok\":%s,\"msg\":\"%s\"}",
+               ok ? "true" : "false",
+               ok ? "Saved & connecting..." : (err_msg[0] ? err_msg : "invalid_creds"));
+      notifyWifiProvJson(resp);
+    } else {
+      notifyWifiProvJson("{\"t\":\"cfg\",\"ok\":false,\"msg\":\"bad_prov_cmd\"}");
+    }
+    memset(prov_copy, 0, sizeof(prov_copy));
+  }
+
+  if (prov_waiting_scan && wifi_snapshot().scan_seq != prov_scan_seq_before) {
+    prov_waiting_scan = false;
+    char scan_json[224];
+    if (wifi_format_scan_json(scan_json, sizeof(scan_json)) > 0) {
+      notifyWifiProvJson(scan_json);
     }
   }
 
@@ -469,7 +576,7 @@ void ble_service_update(unsigned long now) {
   if (snapshot.connected && status_char != nullptr &&
       now - last_notify_ms >= BLE_STATUS_NOTIFY_MS) {
     last_notify_ms = now;
-    char status_json[180];
+    char status_json[220];
     buildCompactStatusJson(status_json, sizeof(status_json));
     status_char->setValue(status_json);
     status_char->notify();

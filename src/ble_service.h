@@ -8,6 +8,7 @@ constexpr const char *BLE_SERVICE_UUID = "7869616f-706f-4d6f-8001-000000000001";
 constexpr const char *BLE_STATUS_CHAR_UUID = "7869616f-706f-4d6f-8001-000000000002";
 constexpr const char *BLE_COMMAND_CHAR_UUID = "7869616f-706f-4d6f-8001-000000000003";
 constexpr const char *BLE_RESULT_CHAR_UUID = "7869616f-706f-4d6f-8001-000000000004";
+constexpr const char *BLE_WIFI_PROV_CHAR_UUID = "7869616f-706f-4d6f-8001-000000000005";
 
 struct BleSnapshot {
   bool initialized;

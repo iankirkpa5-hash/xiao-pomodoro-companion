@@ -1,5 +1,6 @@
 #include "wifi_status.h"
 
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <esp_wifi.h>
@@ -23,6 +24,18 @@ constexpr unsigned long NTP_REFRESH_MS = 1000;
 constexpr uint32_t NETCHECK_TIMEOUT_MS = 2500;
 constexpr time_t MIN_VALID_EPOCH = 1700000000L;  // 2023-11-14 UTC
 constexpr int MAX_SCAN_PRINT_APS = 8;
+constexpr size_t MAX_WIFI_SSID_LEN = 32;
+constexpr size_t MAX_WIFI_PASS_LEN = 63;
+constexpr const char *WIFI_NVS_NAMESPACE = "xiao_wifi";
+constexpr const char *WIFI_NVS_KEY_SSID = "ssid";
+constexpr const char *WIFI_NVS_KEY_PASS = "pass";
+
+struct CachedScanAp {
+  char ssid[MAX_WIFI_SSID_LEN + 1];
+  int32_t rssi;
+  int32_t channel;
+  bool is_open;
+};
 
 // Asia/Shanghai (UTC+8, no DST) with China-accessible + global NTP pools.
 constexpr const char *DEFAULT_TZ = "CST-8";
@@ -50,10 +63,17 @@ WifiSnapshot snapshot = {
     false,
     -1,
     -127,
+    0,
+    "none",
     WifiNetCheckState::Idle,
     0,
     "Not tested",
 };
+
+char active_ssid[MAX_WIFI_SSID_LEN + 1] = "";
+char active_pass[MAX_WIFI_PASS_LEN + 1] = "";
+CachedScanAp cached_scan_aps[MAX_SCAN_PRINT_APS];
+int cached_scan_count = 0;
 
 unsigned long next_attempt_ms = 0;
 unsigned long last_telemetry_ms = 0;
@@ -132,6 +152,90 @@ void sanitizeSsid(char *out, size_t out_size, const String &ssid) {
   } else {
     out[pos] = '\0';
   }
+}
+
+void copyRawSsid(char *out, size_t out_size, const String &ssid) {
+  if (out_size == 0) {
+    return;
+  }
+  size_t pos = 0;
+  const size_t len = ssid.length();
+  for (size_t i = 0; i < len && pos + 1 < out_size; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(ssid[i]);
+    if (ch >= 32 && ch != 127 && ch != '"' && ch != '\\') {
+      out[pos++] = static_cast<char>(ch);
+    }
+  }
+  out[pos] = '\0';
+}
+
+bool isValidWifiString(const char *s, size_t min_len, size_t max_len) {
+  if (s == nullptr) {
+    return false;
+  }
+  const size_t len = strlen(s);
+  if (len < min_len || len > max_len) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 32 || c == 127) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void loadCredentialsFromStorage() {
+  active_ssid[0] = '\0';
+  active_pass[0] = '\0';
+  snapshot.cred_source = "none";
+
+  Preferences prefs;
+  if (prefs.begin(WIFI_NVS_NAMESPACE, true)) {
+    const String saved_ssid = prefs.getString(WIFI_NVS_KEY_SSID, "");
+    const String saved_pass = prefs.getString(WIFI_NVS_KEY_PASS, "");
+    prefs.end();
+    if (saved_ssid.length() > 0 && saved_ssid.length() <= MAX_WIFI_SSID_LEN &&
+        saved_pass.length() <= MAX_WIFI_PASS_LEN) {
+      strncpy(active_ssid, saved_ssid.c_str(), MAX_WIFI_SSID_LEN);
+      active_ssid[MAX_WIFI_SSID_LEN] = '\0';
+      strncpy(active_pass, saved_pass.c_str(), MAX_WIFI_PASS_LEN);
+      active_pass[MAX_WIFI_PASS_LEN] = '\0';
+      snapshot.cred_source = "nvs";
+      return;
+    }
+  }
+
+  if (WIFI_SSID[0] != '\0') {
+    strncpy(active_ssid, WIFI_SSID, MAX_WIFI_SSID_LEN);
+    active_ssid[MAX_WIFI_SSID_LEN] = '\0';
+    strncpy(active_pass, WIFI_PASSWORD, MAX_WIFI_PASS_LEN);
+    active_pass[MAX_WIFI_PASS_LEN] = '\0';
+    snapshot.cred_source = "header";
+  }
+}
+
+void clearDisconnectedTelemetry(wl_status_t status);
+
+void startConnectWithActiveCreds() {
+  if (active_ssid[0] == '\0') {
+    WiFi.disconnect(false, false);
+    clearDisconnectedTelemetry(WL_DISCONNECTED);
+    snapshot.state = WifiConnState::Disabled;
+    snapshot.last_status = "disabled";
+    return;
+  }
+
+  WiFi.disconnect(false, false);
+  clearDisconnectedTelemetry(WL_DISCONNECTED);
+  Serial.printf("WiFi connecting (source=%s)\n", snapshot.cred_source);
+  WiFi.begin(active_ssid, active_pass);
+  snapshot.state = WifiConnState::Connecting;
+  snapshot.last_status = "connecting";
+  attempt_count = 0;
+  snapshot.reconnect_attempts = 0;
+  next_attempt_ms = millis() + INITIAL_CONNECT_MS;
 }
 
 bool isValidHostArg(const char *host) {
@@ -267,20 +371,47 @@ void pollAsyncScan(unsigned long now) {
     }
   }
 
+  cached_scan_count = 0;
   Serial.printf("WIFI SCAN DONE count=%d best_rssi=%ld\n",
                 count,
                 static_cast<long>(snapshot.scan_best_rssi));
   for (int rank = 0; rank < top_count; ++rank) {
     const int idx = top_idx[rank];
+    const String raw_ssid = WiFi.SSID(idx);
     char clean_ssid[28];
-    sanitizeSsid(clean_ssid, sizeof(clean_ssid), WiFi.SSID(idx));
+    sanitizeSsid(clean_ssid, sizeof(clean_ssid), raw_ssid);
+    const int32_t rssi = static_cast<int32_t>(WiFi.RSSI(idx));
+    const int32_t ch = static_cast<int32_t>(WiFi.channel(idx));
+    const wifi_auth_mode_t auth = WiFi.encryptionType(idx);
+
+    char raw_copy[MAX_WIFI_SSID_LEN + 1];
+    copyRawSsid(raw_copy, sizeof(raw_copy), raw_ssid);
+    if (raw_copy[0] != '\0' && cached_scan_count < MAX_SCAN_PRINT_APS) {
+      bool dup = false;
+      for (int k = 0; k < cached_scan_count; ++k) {
+        if (strcmp(cached_scan_aps[k].ssid, raw_copy) == 0) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        CachedScanAp &dst = cached_scan_aps[cached_scan_count++];
+        strncpy(dst.ssid, raw_copy, MAX_WIFI_SSID_LEN);
+        dst.ssid[MAX_WIFI_SSID_LEN] = '\0';
+        dst.rssi = rssi;
+        dst.channel = ch;
+        dst.is_open = (auth == WIFI_AUTH_OPEN);
+      }
+    }
+
     Serial.printf("WIFI AP %d rssi=%ld ch=%ld enc=%s ssid=%s\n",
                   rank + 1,
-                  static_cast<long>(WiFi.RSSI(idx)),
-                  static_cast<long>(WiFi.channel(idx)),
-                  authModeName(WiFi.encryptionType(idx)),
+                  static_cast<long>(rssi),
+                  static_cast<long>(ch),
+                  authModeName(auth),
                   clean_ssid);
   }
+  snapshot.scan_seq++;
 
   WiFi.scanDelete();
 }
@@ -332,20 +463,15 @@ void wifi_begin() {
       },
       ARDUINO_EVENT_WIFI_SCAN_DONE);
 
-  if (WIFI_SSID[0] == '\0') {
-    Serial.println("WiFi disabled: no local credentials");
+  loadCredentialsFromStorage();
+  if (active_ssid[0] == '\0') {
+    Serial.println("WiFi disabled: no credentials");
     snapshot.state = WifiConnState::Disabled;
     snapshot.last_status = "disabled";
     return;
   }
 
-  Serial.println("WiFi connecting");
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  snapshot.state = WifiConnState::Connecting;
-  snapshot.last_status = "connecting";
-  attempt_count = 0;
-  snapshot.reconnect_attempts = 0;
-  next_attempt_ms = millis() + INITIAL_CONNECT_MS;
+  startConnectWithActiveCreds();
 }
 
 void wifi_update(unsigned long now) {
@@ -400,7 +526,7 @@ void wifi_update(unsigned long now) {
   Serial.printf("WiFi reconnect attempt %lu status=%s\n",
                 static_cast<unsigned long>(attempt_count), statusName(status));
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(active_ssid, active_pass);
   snapshot.state = WifiConnState::Reconnecting;
   next_attempt_ms = now + backoffMs(attempt_count);
 }
@@ -533,17 +659,105 @@ void wifi_request_ntp_sync() {
 }
 
 void wifi_request_reconnect() {
-  if (snapshot.state == WifiConnState::Disabled) {
+  if (snapshot.state == WifiConnState::Disabled || active_ssid[0] == '\0') {
     Serial.println("WIFI ERR DISABLED");
     return;
   }
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(active_ssid, active_pass);
   clearDisconnectedTelemetry(WL_DISCONNECTED);
   snapshot.state = WifiConnState::Reconnecting;
   attempt_count = 0;
   next_attempt_ms = millis() + INITIAL_CONNECT_MS;
   Serial.println("WIFI RECONNECTING");
+}
+
+bool wifi_set_credentials(
+    const char *ssid,
+    const char *password,
+    char *err_out,
+    size_t err_size) {
+  auto setErr = [&](const char *msg) {
+    if (err_out != nullptr && err_size > 0) {
+      snprintf(err_out, err_size, "%s", msg);
+    }
+  };
+
+  if (!isValidWifiString(ssid, 1, MAX_WIFI_SSID_LEN)) {
+    setErr("invalid_ssid");
+    return false;
+  }
+  const char *pass_safe = password != nullptr ? password : "";
+  const size_t pass_len = strlen(pass_safe);
+  if (pass_len > 0 && !isValidWifiString(pass_safe, 8, MAX_WIFI_PASS_LEN)) {
+    setErr("invalid_password");
+    return false;
+  }
+
+  Preferences prefs;
+  if (!prefs.begin(WIFI_NVS_NAMESPACE, false)) {
+    setErr("nvs_error");
+    return false;
+  }
+  prefs.putString(WIFI_NVS_KEY_SSID, ssid);
+  prefs.putString(WIFI_NVS_KEY_PASS, pass_safe);
+  prefs.end();
+
+  strncpy(active_ssid, ssid, MAX_WIFI_SSID_LEN);
+  active_ssid[MAX_WIFI_SSID_LEN] = '\0';
+  strncpy(active_pass, pass_safe, MAX_WIFI_PASS_LEN);
+  active_pass[MAX_WIFI_PASS_LEN] = '\0';
+  snapshot.cred_source = "nvs";
+  Serial.println("WiFi credentials saved to NVS");
+  startConnectWithActiveCreds();
+  setErr("connecting");
+  return true;
+}
+
+void wifi_clear_saved_credentials() {
+  Preferences prefs;
+  if (prefs.begin(WIFI_NVS_NAMESPACE, false)) {
+    prefs.remove(WIFI_NVS_KEY_SSID);
+    prefs.remove(WIFI_NVS_KEY_PASS);
+    prefs.end();
+  }
+  loadCredentialsFromStorage();
+  Serial.printf("WiFi NVS credentials cleared (fallback=%s)\n", snapshot.cred_source);
+  startConnectWithActiveCreds();
+}
+
+size_t wifi_format_scan_json(char *out, size_t out_size) {
+  if (out == nullptr || out_size < 32) {
+    return 0;
+  }
+  size_t pos = static_cast<size_t>(
+      snprintf(out, out_size, "{\"t\":\"scan\",\"seq\":%lu,\"aps\":[",
+               static_cast<unsigned long>(snapshot.scan_seq)));
+  for (int i = 0; i < cached_scan_count; ++i) {
+    char item[72];
+    const int n = snprintf(
+        item,
+        sizeof(item),
+        "%s{\"s\":\"%s\",\"r\":%ld,\"c\":%ld,\"o\":%s}",
+        i > 0 ? "," : "",
+        cached_scan_aps[i].ssid,
+        static_cast<long>(cached_scan_aps[i].rssi),
+        static_cast<long>(cached_scan_aps[i].channel),
+        cached_scan_aps[i].is_open ? "true" : "false");
+    if (n <= 0 || pos + static_cast<size_t>(n) + 3 >= out_size) {
+      break;
+    }
+    memcpy(out + pos, item, static_cast<size_t>(n));
+    pos += static_cast<size_t>(n);
+  }
+  if (pos + 3 <= out_size) {
+    out[pos++] = ']';
+    out[pos++] = '}';
+    out[pos] = '\0';
+  } else {
+    out[out_size - 1] = '\0';
+  }
+  return pos;
 }
 
 bool wifi_handle_command(const char *line) {
@@ -579,6 +793,19 @@ bool wifi_handle_command(const char *line) {
   }
   if (strncmp(line, "WIFI NETCHECK ", 14) == 0) {
     wifi_run_netcheck(line + 14);
+    return true;
+  }
+
+  if (strcmp(line, "WIFI CRED STATUS") == 0) {
+    Serial.printf("WIFI CRED source=%s ssid_len=%u\n",
+                  snapshot.cred_source ? snapshot.cred_source : "none",
+                  static_cast<unsigned>(strlen(active_ssid)));
+    return true;
+  }
+  if (strcmp(line, "WIFI CRED CLEAR") == 0) {
+    wifi_clear_saved_credentials();
+    Serial.printf("WIFI CRED CLEARED source=%s\n",
+                  snapshot.cred_source ? snapshot.cred_source : "none");
     return true;
   }
 

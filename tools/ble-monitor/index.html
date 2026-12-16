@@ -14,6 +14,7 @@ body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;bac
 .title{font-size:15px;font-weight:700;letter-spacing:.3px}
 .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#192c46;color:var(--muted)}
 .pill.ok{background:rgba(82,168,248,.18);color:#8ac7ff}
+.pill.green{background:rgba(74,172,104,.18);color:#7ae29b}
 .clock{text-align:center;padding:10px 0 4px}
 .mode{font-size:14px;color:var(--amber);text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
 .time{font-size:56px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0}
@@ -27,9 +28,16 @@ button{flex:1;min-width:86px;border:1px solid var(--border);background:#16263d;c
 button:disabled{opacity:.45;cursor:not-allowed}
 button.primary{background:var(--blue);border-color:var(--blue);color:#041221}
 button.teal{background:var(--teal);border-color:var(--teal);color:#06121c}
+button.green{background:var(--green);border-color:var(--green);color:#04190c}
 button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
 .label{font-size:12px;color:var(--muted);margin:10px 0 6px}
-input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+input[type=text],input[type=password]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.ap-item{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#0b1524;border:1px solid #1b2d45;padding:8px 10px;border-radius:10px;font-size:12px;color:var(--ink);cursor:pointer}
+.ap-item:hover{border-color:var(--blue)}
+.ap-meta{color:var(--muted);font-variant-numeric:tabular-nums}
+.wifi-info{font-size:12px;color:var(--muted);margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.wifi-info a{color:#7ae29b;text-decoration:none;font-weight:600}
 .toast{font-size:12px;color:var(--muted);min-height:18px;text-align:center}
 </style>
 </head>
@@ -58,6 +66,34 @@ input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(
       <div class="stat"><span>Focus</span><b id="focusMin">-</b></div>
       <div class="stat"><span>Bright</span><b id="bright">-</b></div>
       <div class="stat"><span>NTP</span><b id="ntp">-</b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="top">
+      <div class="title">Wi-Fi 配網（免重燒 · 存 NVS）</div>
+      <div id="wifiPill" class="pill">--</div>
+    </div>
+    <div class="wifi-info">
+      <span id="wifiDetail">連線藍牙後可掃描並輸入密碼連 Wi-Fi</span>
+      <a id="wifiLink" href="#" target="_blank" style="display:none">開啟網頁儀表板</a>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="teal prov" onclick="scanWifi()" disabled>掃描 2.4 GHz Wi-Fi</button>
+      <button class="warn prov" onclick="clearWifi()" disabled>清除 NVS 還原預設</button>
+    </div>
+    <div id="apList" class="ap-list"></div>
+    <div class="label">Wi-Fi 名稱（SSID，僅支援 2.4 GHz）</div>
+    <div class="row">
+      <input id="wifiSsid" type="text" maxlength="32" placeholder="點上方掃描結果或手動輸入 SSID">
+    </div>
+    <div class="label">Wi-Fi 密碼（開放熱點可留空，WPA2 需 8–63 字）</div>
+    <div class="row">
+      <input id="wifiPass" type="password" maxlength="63" placeholder="輸入 Wi-Fi 密碼">
+      <button style="flex:0 0 auto;min-width:64px" onclick="togglePass()">顯示</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="green prov" onclick="saveWifi()" disabled>儲存並立即連線 Wi-Fi</button>
     </div>
   </div>
 
@@ -92,10 +128,11 @@ input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(
   <div id="toast" class="toast">Use Chrome / Edge on desktop or Android (no Wi-Fi hotspot needed)</div>
 </div>
 <script>
-const SERVICE_UUID = '7869616f-706f-4d6f-8001-000000000001';
-const STATUS_UUID  = '7869616f-706f-4d6f-8001-000000000002';
-const COMMAND_UUID = '7869616f-706f-4d6f-8001-000000000003';
-const RESULT_UUID  = '7869616f-706f-4d6f-8001-000000000004';
+const SERVICE_UUID   = '7869616f-706f-4d6f-8001-000000000001';
+const STATUS_UUID    = '7869616f-706f-4d6f-8001-000000000002';
+const COMMAND_UUID   = '7869616f-706f-4d6f-8001-000000000003';
+const RESULT_UUID    = '7869616f-706f-4d6f-8001-000000000004';
+const WIFI_PROV_UUID = '7869616f-706f-4d6f-8001-000000000005';
 
 const $ = id => document.getElementById(id);
 const dec = new TextDecoder();
@@ -103,6 +140,7 @@ const enc = new TextEncoder();
 
 let bleDevice = null;
 let commandChar = null;
+let wifiProvChar = null;
 
 function fmt(s){
   const m = Math.floor(s / 60), r = s % 60;
@@ -113,6 +151,7 @@ function setConnectedUi(connected){
   $('btnConnect').disabled = connected;
   $('btnDisconnect').disabled = !connected;
   document.querySelectorAll('.cmd').forEach(b => b.disabled = !connected);
+  document.querySelectorAll('.prov').forEach(b => b.disabled = !(connected && wifiProvChar));
   $('blePill').textContent = connected ? 'BLE Connected' : 'Disconnected';
   $('blePill').className = connected ? 'pill ok' : 'pill';
 }
@@ -125,12 +164,69 @@ function renderStatus(text){
     $('stateLine').textContent = 'Screen: ' + d.sc + ' · BLE Live 1Hz';
     $('done').textContent = d.d;
     $('mic').textContent = d.mic;
-    $('wifi').textContent = d.w ? (d.rssi + ' dBm') : 'Off';
+    $('wifi').textContent = d.w ? (d.rssi + ' dBm') : (d.ws || 'Off');
     $('focusMin').textContent = d.f + 'm';
     $('bright').textContent = d.b + '%';
     $('ntp').textContent = d.t;
+
+    const pill = $('wifiPill');
+    const detail = $('wifiDetail');
+    const link = $('wifiLink');
+    if (d.w && d.ip && d.ip !== '--'){
+      pill.textContent = 'Wi-Fi OK';
+      pill.className = 'pill green';
+      detail.textContent = 'IP: ' + d.ip + ' · 來源: ' + (d.src || '-');
+      link.href = 'http://' + d.ip + '/';
+      link.style.display = 'inline';
+    } else {
+      pill.textContent = d.ws || 'OFF';
+      pill.className = 'pill';
+      detail.textContent = '未連線 · 憑據來源: ' + (d.src || 'none');
+      link.style.display = 'none';
+    }
   }catch(e){
     $('toast').textContent = 'Status parse error: ' + text;
+  }
+}
+
+function renderApList(aps){
+  const box = $('apList');
+  box.innerHTML = '';
+  if (!aps || aps.length === 0){
+    box.innerHTML = '<div class="sub">未掃描到 2.4 GHz 熱點</div>';
+    return;
+  }
+  aps.forEach(ap => {
+    const btn = document.createElement('button');
+    btn.className = 'ap-item';
+    btn.type = 'button';
+    const left = document.createElement('span');
+    left.textContent = (ap.o ? '🔓 ' : '🔒 ') + ap.s;
+    const right = document.createElement('span');
+    right.className = 'ap-meta';
+    right.textContent = ap.r + ' dBm · Ch ' + ap.c;
+    btn.appendChild(left);
+    btn.appendChild(right);
+    btn.onclick = () => {
+      $('wifiSsid').value = ap.s;
+      $('wifiPass').focus();
+      $('toast').textContent = '已選擇 ' + ap.s + '，請輸入密碼後按「儲存並立即連線」';
+    };
+    box.appendChild(btn);
+  });
+}
+
+function handleProvMessage(text){
+  try{
+    const d = JSON.parse(text);
+    if (d.t === 'scan'){
+      renderApList(d.aps || []);
+      $('toast').textContent = '掃描完成：找到 ' + (d.aps ? d.aps.length : 0) + ' 個 2.4 GHz Wi-Fi';
+    } else if (d.t === 'cfg'){
+      $('toast').textContent = (d.ok ? 'Wi-Fi 配網：' : 'Wi-Fi 配網錯誤：') + d.msg;
+    }
+  }catch(_){
+    $('toast').textContent = text;
   }
 }
 
@@ -147,6 +243,7 @@ async function connectBle(){
     });
     bleDevice.addEventListener('gattserverdisconnected', () => {
       commandChar = null;
+      wifiProvChar = null;
       setConnectedUi(false);
       $('toast').textContent = 'BLE disconnected';
     });
@@ -156,6 +253,15 @@ async function connectBle(){
     const statusChar = await service.getCharacteristic(STATUS_UUID);
     commandChar = await service.getCharacteristic(COMMAND_UUID);
     const resultChar = await service.getCharacteristic(RESULT_UUID);
+    try {
+      wifiProvChar = await service.getCharacteristic(WIFI_PROV_UUID);
+      wifiProvChar.addEventListener('characteristicvaluechanged', e => {
+        handleProvMessage(dec.decode(e.target.value));
+      });
+      await wifiProvChar.startNotifications();
+    } catch (_) {
+      wifiProvChar = null;
+    }
 
     statusChar.addEventListener('characteristicvaluechanged', e => {
       renderStatus(dec.decode(e.target.value));
@@ -209,6 +315,52 @@ function sendMsg(){
     return;
   }
   sendCmd('SHOW_MESSAGE ' + t);
+}
+
+function togglePass(){
+  const el = $('wifiPass');
+  el.type = el.type === 'password' ? 'text' : 'password';
+}
+
+async function scanWifi(){
+  if (!wifiProvChar) return;
+  try{
+    $('toast').textContent = '正在掃描周邊 2.4 GHz Wi-Fi...';
+    await wifiProvChar.writeValue(enc.encode('SCAN'));
+  }catch(e){
+    $('toast').textContent = 'Scan error: ' + e.message;
+  }
+}
+
+async function saveWifi(){
+  if (!wifiProvChar) return;
+  const ssid = $('wifiSsid').value.trim();
+  const pass = $('wifiPass').value;
+  if (!ssid){
+    $('toast').textContent = '請先輸入或點選 Wi-Fi 名稱 (SSID)';
+    return;
+  }
+  if (pass.length > 0 && pass.length < 8){
+    $('toast').textContent = 'WPA2 密碼長度需至少 8 字元（開放熱點請留空）';
+    return;
+  }
+  try{
+    $('toast').textContent = '正在寫入 NVS 並連線 ' + ssid + '...';
+    await wifiProvChar.writeValue(enc.encode('SET\n' + ssid + '\n' + pass));
+    $('wifiPass').value = '';
+  }catch(e){
+    $('toast').textContent = 'Provision error: ' + e.message;
+  }
+}
+
+async function clearWifi(){
+  if (!wifiProvChar) return;
+  try{
+    $('toast').textContent = '正在清除 NVS Wi-Fi 憑據...';
+    await wifiProvChar.writeValue(enc.encode('CLEAR'));
+  }catch(e){
+    $('toast').textContent = 'Clear error: ' + e.message;
+  }
 }
 </script>
 </body>

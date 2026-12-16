@@ -34,6 +34,8 @@ struct WifiSnapshot {
   bool scan_in_progress;
   int32_t scan_ap_count;
   int32_t scan_best_rssi;
+  uint32_t scan_seq;
+  const char *cred_source;
   WifiNetCheckState net_check_state;
   uint32_t net_check_rtt_ms;
   char net_check_detail[32];
@@ -57,6 +59,17 @@ bool wifi_run_netcheck(const char *host = nullptr);
 void wifi_request_ntp_sync();
 void wifi_request_reconnect();
 void wifi_yield_radio_if_offline(unsigned long pause_ms);
+
+// Runtime NVS Wi-Fi provisioning (never logs or exposes password).
+bool wifi_set_credentials(
+    const char *ssid,
+    const char *password,
+    char *err_out = nullptr,
+    size_t err_size = 0);
+void wifi_clear_saved_credentials();
+
+// Format most recent 2.4 GHz scan results into compact JSON for BLE provisioning.
+size_t wifi_format_scan_json(char *out, size_t out_size);
 
 // Serial command handler for "WIFI ..." commands.
 bool wifi_handle_command(const char *line);
