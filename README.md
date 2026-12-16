@@ -13,6 +13,7 @@ The project prioritizes an offline-first, rock-solid embedded workflow: Platform
 * **Wi-Fi v2.0 Status, Antenna Scan & NTP**: Non-blocking STA association with bounded exponential backoff (`2s`–`30s`), top-of-screen 4-bar signal indicator, dedicated Round Display Wi-Fi status page (`Settings -> Wi-Fi`) with live RSSI dBm, IP/Gateway, non-blocking `CST-8` NTP sync, async 2.4 GHz AP scan (via zero-initialized `esp_wifi_scan_start`), and on-demand DNS/TCP reachability check. See [2026-12-11 Wi-Fi v2.0 record](docs/experiments/2026-12-11-wifi-v2-status.md).
 * **Wi-Fi v2.1 Outbound Event Webhook**: Non-blocking FreeRTOS Core-0 background worker (`0 ms` main-loop enqueue) posting Pomodoro lifecycle events (`FOCUS_STARTED`, `FOCUS_PAUSED`, `FOCUS_COMPLETED`, `BREAK_STARTED`, `BREAK_PAUSED`, `BREAK_COMPLETED`, `DONE_CHANGED`, `STATS_CLEARED`) over HTTP/HTTPS with NVS URL storage, token masking, and a local Python receiver (`tools/webhook_receiver.py`). See [2026-12-11 Wi-Fi v2.1 record](docs/experiments/2026-12-11-wifi-v2.1-webhook.md).
 * **Wi-Fi v2.3 Limited Remote Control & LAN Web Dashboard**: Built-in `WebServer` (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) serving a mobile-friendly dark dashboard and JSON API (`GET /api/status`, `POST /api/command`). Enforces a strict 11-command allowlist with local state-machine authority (`HTTP 409 device_busy` when active local menus/views are open) and a 5-second circular `SHOW_MESSAGE` overlay. See [2026-12-11 Wi-Fi v2.3 record](docs/experiments/2026-12-11-wifi-v2.3-remote-control.md).
+* **BLE 5.0 Companion & Wi-Fi Coexistence**: Shares the 2.4 GHz U.FL antenna for zero-hotspot Bluetooth control (`XIAO-Pomodoro` GATT service with 1 Hz status notify, shared 11-command allowlist, and result notify), an on-demand 3-second BLE scanner, a Round Display `Settings -> BLE` page, and a Web Bluetooth desktop/Android monitor (`tools/ble-monitor/`). See [2026-12-16 BLE 5.0 record](docs/experiments/2026-12-16-ble-5.0-companion.md).
 
 The [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) connects this project with circuits, mathematics, sound data, embedded systems, FPGA, and AI. The [Engineering Roadmap](docs/roadmap.md) tracks completed layers and future product candidates.
 
@@ -111,6 +112,7 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 * **Wi-Fi & Antenna (`v2.0`)**: Non-blocking STA connection & backoff reconnect, top-of-screen signal bars, dedicated Round Display Wi-Fi status page (IP, Gateway, RSSI dBm, channel, NTP CST clock, touch 2.4 GHz AP scan, DNS+TCP netcheck)
 * **Outbound Webhooks (`v2.1`)**: Non-blocking FreeRTOS background worker sending structured JSON Pomodoro events over HTTP/HTTPS with NVS URL override, token masking, and a local Python receiver
 * **LAN Remote Control & Web Dashboard (`v2.3`)**: Built-in mobile-friendly Web UI (`http://<IP>/`), mDNS (`http://xiao-pomodoro.local/`), JSON status/command API, strict 11-command allowlist, local state-machine guardrails, and 5-second Round Display `SHOW_MESSAGE` overlay
+* **BLE 5.0 Companion (`XIAO-Pomodoro`)**: Zero-hotspot GATT peripheral (`Status` 1 Hz notify, shared 11-command `Command` write, `Result` notify), 3-second BLE scanner, Round Display `Settings -> BLE` status page, and Web Bluetooth monitor (`tools/ble-monitor/`) coexisting with Wi-Fi on the same 2.4 GHz antenna
 
 ## Gallery
 
@@ -139,15 +141,24 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 
 | Action                   | Result                                         |
 | ------------------------ | ---------------------------------------------- |
-| Left-half tap            | Switch item: `Focus` / `Bright` / `Camera` / `Wi-Fi` / `Reset` / `Stats` / `Save` |
+| Left-half tap            | Switch item: `Focus` / `Bright` / `Camera` / `Wi-Fi` / `BLE` / `Reset` / `Stats` / `Save` |
 | Right-half tap on Focus  | Cycle `25 / 45 / 50` minutes                   |
 | Right-half tap on Bright | Cycle `30 / 60 / 100` percent                  |
 | Right-half tap on Camera | Enter 240×240 live viewfinder                  |
 | Right-half tap on Wi-Fi  | Enter Wi-Fi & 2.4 GHz antenna status screen    |
+| Right-half tap on BLE    | Enter BLE 5.0 status & scanner screen          |
 | Right-half tap on Reset  | Reset Pomodoro and return to normal screen     |
 | Right-half tap on Stats  | Clear completed Focus counter                  |
 | Right-half tap on Save   | Save settings and exit                         |
 | Long press               | Ignored on Settings screen                     |
+
+### BLE 5.0 Status Screen (`Settings -> BLE`)
+
+| Action         | Result                                                  |
+| -------------- | ------------------------------------------------------- |
+| Left-half tap  | Run 3 s async BLE scan (updates count, best dBm & name) |
+| Right-half tap | Toggle BLE advertising ON / OFF                         |
+| Long press     | Exit back to Pomodoro (restores paused/running snapshot)|
 
 ### Wi-Fi Status Screen (`Settings -> Wi-Fi`)
 
@@ -186,6 +197,11 @@ Wi-Fi is strictly optional: without local credentials, the device runs completel
    & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" tools/wifi_diag.py --port COM11 webhook-set --url http://<HOST_LAN_IP>:8787/events
    & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" tools/wifi_diag.py --port COM11 webhook-test
    ```
+5. **Zero-Hotspot BLE 5.0 Control (Web Bluetooth)**:
+   ```powershell
+   node tools/ble-monitor/serve.cjs
+   ```
+   Open `http://127.0.0.1:8767` in Chrome or Edge, click **Connect XIAO (BLE)**, and select `XIAO-Pomodoro`.
 
 ## Settings & Persistence
 
@@ -211,7 +227,7 @@ From the project root (`platformio.ini` defaults to `COM11` on Windows):
 # Serial monitor
 & "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" device monitor
 
-# Host Python regression tests (57 tests)
+# Host Python regression tests (58 tests)
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m unittest discover -s tools/tests -p "test_*.py"
 ```
 
@@ -231,7 +247,8 @@ src/
 +-- wifi_status.h/.cpp           # non-blocking Wi-Fi STA, NTP sync, 2.4 GHz scan, netcheck
 +-- webhook_client.h/.cpp        # non-blocking FreeRTOS outbound event webhook (HTTP/HTTPS)
 +-- remote_control.h/.cpp        # allowlisted LAN HTTP API, mDNS, and PROGMEM Web Dashboard
-+-- serial_commands.h/.cpp       # shared USB serial command router (PCM/CAM/WIFI/WEBHOOK/REMOTE)
++-- ble_service.h/.cpp           # BLE 5.0 GATT peripheral, 3 s scanner, and Wi-Fi RF coexistence
++-- serial_commands.h/.cpp       # shared USB serial command router (PCM/CAM/WIFI/WEBHOOK/REMOTE/BLE)
 +-- wifi_credentials.example.h   # local Wi-Fi/webhook template (real header is git-ignored)
 +-- prompts.h/.cpp               # break wellness prompts
 +-- stats.h/.cpp                 # completed Focus counter
@@ -239,7 +256,8 @@ src/
 +-- driver.h                     # display driver reference/config
 
 tools/
-+-- wifi_diag.py                 # USB serial CLI for Wi-Fi, scan, NTP, netcheck, webhook, remote
++-- wifi_diag.py                 # USB serial CLI for Wi-Fi, BLE, scan, NTP, netcheck, webhook, remote
++-- ble-monitor/                 # Web Bluetooth zero-hotspot Pomodoro dashboard
 +-- webhook_receiver.py          # local HTTP webhook receiver with JSONL logging
 +-- camera-monitor/              # Web Serial camera viewer & motion auto-capture
 +-- microphone-monitor/          # Web Serial microphone curve monitor & CSV export
