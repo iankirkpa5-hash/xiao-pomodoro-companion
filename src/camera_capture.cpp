@@ -49,7 +49,7 @@ constexpr int CAMERA_PIN_VSYNC = 38;
 constexpr int CAMERA_PIN_HREF = 47;
 constexpr int CAMERA_PIN_PCLK = 13;
 
-enum class CameraState { Idle, Ready, Streaming, DisplayLive, DisplayFrozen };
+enum class CameraState { Idle, Ready, Streaming, DisplayLive, DisplayFrozen, WifiStreaming };
 
 struct CameraFrame {
   CameraState state = CameraState::Idle;
@@ -93,6 +93,7 @@ bool cam_display_fast_mode = false;
 uint32_t cam_display_phase_started_ms = 0;
 bool cam_wifi_ever_captured = false;
 uint32_t cam_wifi_last_capture_ms = 0;
+bool cam_wifi_stream_hw_ready = false;
 
 char cam_command[64];
 size_t cam_command_length = 0;
@@ -1165,4 +1166,79 @@ void camera_snapshot_free(CameraSnapshotResult &snap) {
     snap.jpeg_bytes = nullptr;
   }
   snap.length = 0;
+}
+
+const char *camera_wifi_stream_start(const char *size_name, bool pcm_busy) {
+  if (pcm_busy || cam_frame.state != CameraState::Idle) {
+    return "BUSY";
+  }
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) == 0) {
+    return "NO_PSRAM";
+  }
+
+  framesize_t frame_size = FRAMESIZE_QVGA;
+  int jpeg_quality = 14;
+  if (size_name && strcmp(size_name, "VGA") == 0) {
+    frame_size = FRAMESIZE_VGA;
+    jpeg_quality = 14;
+  } else if (!size_name || size_name[0] == '\0' || strcmp(size_name, "QVGA") == 0) {
+    frame_size = FRAMESIZE_QVGA;
+    jpeg_quality = 12;
+  } else {
+    return "BAD_SIZE";
+  }
+
+  camera_config_t config =
+      camConfig(frame_size, jpeg_quality, 10000000, 2, CAMERA_GRAB_LATEST, PIXFORMAT_JPEG);
+  if (esp_camera_init(&config) != ESP_OK) {
+    return "CAM_UNAVAILABLE";
+  }
+  camApplyDisplayQuality();
+  camApplyTuning();
+
+  for (int i = 0; i < CAM_WARMUP_FRAMES; ++i) {
+    camera_fb_t *warm = esp_camera_fb_get();
+    if (warm) esp_camera_fb_return(warm);
+  }
+
+  cam_wifi_stream_hw_ready = true;
+  cam_frame.state = CameraState::WifiStreaming;
+  return nullptr;
+}
+
+bool camera_wifi_stream_grab_copy(uint8_t *dst_buf, size_t dst_cap, size_t &out_len) {
+  out_len = 0;
+  if (cam_frame.state != CameraState::WifiStreaming || !cam_wifi_stream_hw_ready ||
+      dst_buf == nullptr || dst_cap == 0) {
+    return false;
+  }
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    return false;
+  }
+  bool ok = false;
+  if (fb->buf && fb->len >= 4 && fb->len <= dst_cap &&
+      fb->format == PIXFORMAT_JPEG && fb->buf[0] == 0xff && fb->buf[1] == 0xd8) {
+    memcpy(dst_buf, fb->buf, fb->len);
+    out_len = fb->len;
+    ok = true;
+  }
+  esp_camera_fb_return(fb);
+  return ok;
+}
+
+void camera_wifi_stream_stop() {
+  if (cam_wifi_stream_hw_ready) {
+    esp_camera_deinit();
+    cam_wifi_stream_hw_ready = false;
+  }
+  if (cam_frame.state == CameraState::WifiStreaming) {
+    cam_frame = CameraFrame{};
+  }
+  cam_wifi_ever_captured = true;
+  cam_wifi_last_capture_ms = millis();
+}
+
+bool camera_wifi_stream_is_active() {
+  return cam_frame.state == CameraState::WifiStreaming;
 }

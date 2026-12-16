@@ -3,6 +3,9 @@
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <string.h>
 #include "app_state.h"
 #include "camera_capture.h"
@@ -17,16 +20,28 @@
 
 namespace {
 constexpr uint16_t HTTP_PORT = 80;
+constexpr uint16_t STREAM_PORT = 81;
 constexpr const char *MDNS_HOSTNAME = "xiao-pomodoro";
 constexpr size_t MAX_BODY_LEN = 256;
+constexpr uint32_t STREAM_MAX_MS = 60000;        // 60s hard thermal cap.
+constexpr int32_t STREAM_MAX_TEMP_DECI_C = 720;  // 72.0 C safety cutoff.
+constexpr size_t STREAM_BUF_BYTES = 65536;       // 64 KiB PSRAM frame copy buffer.
 
 WebServer server(HTTP_PORT);
+WiFiServer stream_server(STREAM_PORT);
 RemoteDeviceHooks device_hooks = {nullptr, nullptr};
 bool server_started = false;
+bool stream_server_started = false;
 bool mdns_started = false;
 uint32_t commands_handled = 0;
 uint32_t commands_rejected = 0;
 uint32_t camera_snapshots_served = 0;
+
+volatile bool stream_stop_requested = false;
+volatile bool stream_running = false;
+volatile uint16_t stream_fps_x10 = 0;
+volatile uint32_t stream_remaining_s = 0;
+volatile int32_t stream_temp_deci_c = -9990;
 
 // Self-contained responsive dashboard stored in Flash (PROGMEM).
 const char DASHBOARD_HTML[] PROGMEM = R"HTML(<!doctype html>
@@ -122,21 +137,22 @@ input[type=text],select{flex:2;min-width:120px;background:#0b1524;border:1px sol
   <div class="card">
     <div class="top">
       <div class="title">Wireless Camera (On-Demand)</div>
-      <div class="pill">Auto-Off</div>
+      <div id="camPill" class="pill">Auto-Off</div>
     </div>
     <div class="row" style="margin-top:10px">
-      <select id="camSize" style="flex:1">
-        <option value="QVGA">QVGA 320x240</option>
-        <option value="VGA" selected>VGA 640x480</option>
+      <select id="camSize" style="flex:1;min-width:110px">
+        <option value="QVGA" selected>QVGA 320x240</option>
+        <option value="VGA">VGA 640x480</option>
         <option value="SVGA">SVGA 800x600</option>
         <option value="UXGA">UXGA 1600x1200</option>
       </select>
-      <button id="btnSnap" class="primary" onclick="takePhoto()">Take Photo</button>
-      <button id="btnSave" style="flex:0 0 auto;min-width:72px" onclick="savePhoto()" disabled>Save</button>
+      <button id="btnLive" class="primary" onclick="toggleLive()">Live</button>
+      <button id="btnSnap" onclick="takePhoto()">Photo</button>
+      <button id="btnSave" style="flex:0 0 auto;min-width:64px" onclick="savePhoto()" disabled>Save</button>
     </div>
     <div class="cam-box">
-      <img id="camImg" alt="XIAO Camera Snapshot">
-      <div id="camMeta" class="cam-meta">Off at idle · Auto-deinit after each shot</div>
+      <img id="camImg" alt="XIAO Camera View">
+      <div id="camMeta" class="cam-meta">Off at idle · Live capped at 60s · Auto-deinit on stop</div>
     </div>
   </div>
   <div id="toast" class="toast">Ready</div>
@@ -144,6 +160,7 @@ input[type=text],select{flex:2;min-width:120px;background:#0b1524;border:1px sol
 <script>
 const $=id=>document.getElementById(id);
 let lastBlobUrl=null;
+let liveUiActive=false;
 function fmt(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
 async function poll(){
   try{
@@ -160,6 +177,27 @@ async function poll(){
     $('ntp').textContent=d.wifi.ntp_synced?d.wifi.time.slice(11,19):'Syncing';
     $('netPill').textContent='Wi-Fi OK · Ch '+d.wifi.channel;
     $('netPill').className='pill ok';
+    if(d.camera){
+      if(d.camera.streaming){
+        const fps=(d.camera.fps_x10/10).toFixed(1);
+        const tc=d.camera.temp_c_x10>-500?((d.camera.temp_c_x10/10).toFixed(1)+'C'):'--';
+        $('camPill').textContent='LIVE '+d.camera.remaining_s+'s';
+        $('camPill').className='pill ok';
+        $('camMeta').textContent='LIVE · '+fps+' fps · '+d.camera.remaining_s+'s left · '+tc;
+        $('btnLive').textContent='Stop';
+        $('btnLive').className='warn';
+        $('btnSnap').disabled=true;
+        liveUiActive=true;
+      }else if(liveUiActive){
+        liveUiActive=false;
+        $('camPill').textContent='Auto-Off';
+        $('camPill').className='pill';
+        $('btnLive').textContent='Live';
+        $('btnLive').className='primary';
+        $('btnSnap').disabled=false;
+        $('camMeta').textContent='Stream ended (camera deinitialized)';
+      }
+    }
   }catch(e){
     $('netPill').textContent='Disconnected';
     $('netPill').className='pill';
@@ -182,7 +220,42 @@ function sendMsg(){
   if(!t){$('toast').textContent='Enter a message first';return;}
   sendCmd('SHOW_MESSAGE',t);
 }
+function toggleLive(){
+  if(liveUiActive){
+    stopLive();
+  }else{
+    startLive();
+  }
+}
+function startLive(){
+  const sel=$('camSize').value;
+  const streamSize=(sel==='VGA')?'VGA':'QVGA';
+  const img=$('camImg');
+  liveUiActive=true;
+  $('btnLive').textContent='Stop';
+  $('btnLive').className='warn';
+  $('btnSnap').disabled=true;
+  $('btnSave').disabled=true;
+  $('camPill').textContent='Starting...';
+  $('camMeta').textContent='Starting '+streamSize+' MJPEG live stream (60s cap)...';
+  img.style.display='block';
+  img.src='http://'+location.hostname+':81/stream?size='+streamSize+'&t='+Date.now();
+}
+async function stopLive(){
+  liveUiActive=false;
+  const img=$('camImg');
+  img.removeAttribute('src');
+  img.style.display='none';
+  $('btnLive').textContent='Live';
+  $('btnLive').className='primary';
+  $('btnSnap').disabled=false;
+  $('camPill').textContent='Auto-Off';
+  $('camPill').className='pill';
+  $('camMeta').textContent='Stopped (camera deinitialized)';
+  try{await fetch('/api/camera/stream/stop',{method:'POST'});}catch(_){}
+}
 async function takePhoto(){
+  if(liveUiActive){await stopLive();}
   const size=$('camSize').value;
   $('btnSnap').disabled=true;
   $('camMeta').textContent='Capturing '+size+' JPEG...';
@@ -423,7 +496,7 @@ void handleStatus() {
     snprintf(iso_time, sizeof(iso_time), "null");
   }
 
-  char body[512];
+  char body[600];
   snprintf(
       body,
       sizeof(body),
@@ -433,7 +506,8 @@ void handleStatus() {
       "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
       "\"channel\":%ld,\"ntp_synced\":%s,\"time\":%s},"
       "\"webhook\":{\"enabled\":%s,\"sent\":%lu,\"fail\":%lu},"
-      "\"remote\":{\"handled\":%lu,\"rejected\":%lu}}",
+      "\"remote\":{\"handled\":%lu,\"rejected\":%lu},"
+      "\"camera\":{\"streaming\":%s,\"fps_x10\":%u,\"remaining_s\":%lu,\"temp_c_x10\":%ld}}",
       APP_VERSION,
       modeLabel(),
       running ? "true" : "false",
@@ -455,7 +529,11 @@ void handleStatus() {
       static_cast<unsigned long>(wh.sent_count),
       static_cast<unsigned long>(wh.fail_count),
       static_cast<unsigned long>(commands_handled),
-      static_cast<unsigned long>(commands_rejected));
+      static_cast<unsigned long>(commands_rejected),
+      stream_running ? "true" : "false",
+      static_cast<unsigned>(stream_fps_x10),
+      static_cast<unsigned long>(stream_remaining_s),
+      static_cast<long>(stream_temp_deci_c));
 
   sendJsonCorsHeaders();
   server.send(200, "application/json", body);
@@ -574,6 +652,183 @@ void handleCameraSnapshot() {
   camera_snapshot_free(snap);
 }
 
+void handleCameraStreamStop() {
+  stream_stop_requested = true;
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", "{\"ok\":true,\"stopping\":true}");
+}
+
+bool writeClientAll(WiFiClient &client, const uint8_t *data, size_t len) {
+  size_t sent = 0;
+  while (sent < len && client.connected() && !stream_stop_requested) {
+    const size_t chunk = (len - sent > 2048U) ? 2048U : (len - sent);
+    const size_t n = client.write(data + sent, chunk);
+    if (n == 0) {
+      return false;
+    }
+    sent += n;
+    vTaskDelay(1);
+  }
+  return sent == len;
+}
+
+void serveStreamClient(WiFiClient &client) {
+  client.setTimeout(1000);
+  client.setNoDelay(true);
+
+  // Read HTTP request line.
+  char req_line[96] = "";
+  size_t pos = 0;
+  const unsigned long hdr_deadline = millis() + 600;
+  while (millis() < hdr_deadline && client.connected()) {
+    if (client.available()) {
+      const int c = client.read();
+      if (c == '\n') break;
+      if (c != '\r' && pos + 1 < sizeof(req_line)) {
+        req_line[pos++] = static_cast<char>(c);
+      }
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+  }
+  req_line[pos] = '\0';
+
+  // Drain remaining request headers quickly.
+  while (client.available()) {
+    client.read();
+  }
+
+  if (strncmp(req_line, "GET /stream", 11) != 0) {
+    client.print("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    client.stop();
+    return;
+  }
+
+  const char *size_arg = (strstr(req_line, "size=VGA") != nullptr) ? "VGA" : "QVGA";
+  const char *err = camera_wifi_stream_start(size_arg, pcm_capture_is_active());
+  if (err != nullptr) {
+    char resp[160];
+    const uint16_t code = strcmp(err, "BUSY") == 0 ? 409 : 503;
+    snprintf(resp, sizeof(resp),
+             "HTTP/1.1 %u Error\r\nContent-Type: application/json\r\n"
+             "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+             "{\"ok\":false,\"reason\":\"%s\"}",
+             static_cast<unsigned>(code), err);
+    client.print(resp);
+    client.stop();
+    Serial.printf("Remote camera stream rejected: %s\n", err);
+    return;
+  }
+
+  uint8_t *frame_buf = static_cast<uint8_t *>(
+      heap_caps_malloc(STREAM_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!frame_buf) {
+    camera_wifi_stream_stop();
+    client.print("HTTP/1.1 503 Out of Memory\r\nConnection: close\r\n\r\n");
+    client.stop();
+    return;
+  }
+
+  stream_stop_requested = false;
+  stream_running = true;
+  stream_fps_x10 = 0;
+  stream_remaining_s = STREAM_MAX_MS / 1000UL;
+  stream_temp_deci_c = camera_display_temp_deci_c();
+
+  client.print(
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: multipart/x-mixed-replace; boundary=xiaoframe\r\n"
+      "Cache-Control: no-store\r\n"
+      "Access-Control-Allow-Origin: *\r\n"
+      "Connection: close\r\n\r\n");
+
+  const unsigned long started_ms = millis();
+  unsigned long fps_window_ms = started_ms;
+  unsigned long last_temp_ms = started_ms;
+  uint16_t fps_frames = 0;
+  uint32_t total_frames = 0;
+  const char *stop_reason = "client_closed";
+
+  Serial.printf("Remote camera stream started (%s)\n", size_arg);
+
+  while (client.connected()) {
+    if (stream_stop_requested) {
+      stop_reason = "stop_api";
+      break;
+    }
+    const unsigned long now = millis();
+    const unsigned long elapsed = now - started_ms;
+    if (elapsed >= STREAM_MAX_MS) {
+      stop_reason = "timeout_60s";
+      break;
+    }
+    stream_remaining_s = (STREAM_MAX_MS - elapsed + 999UL) / 1000UL;
+
+    if (now - last_temp_ms >= 2000) {
+      last_temp_ms = now;
+      const int32_t t = camera_display_temp_deci_c();
+      stream_temp_deci_c = t;
+      if (t >= STREAM_MAX_TEMP_DECI_C) {
+        stop_reason = "thermal_limit";
+        break;
+      }
+    }
+
+    size_t jpeg_len = 0;
+    if (!camera_wifi_stream_grab_copy(frame_buf, STREAM_BUF_BYTES, jpeg_len)) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+
+    char part_hdr[96];
+    const int hdr_len = snprintf(
+        part_hdr,
+        sizeof(part_hdr),
+        "--xiaoframe\r\nContent-Type: image/jpeg\r\nContent-Length: %lu\r\n\r\n",
+        static_cast<unsigned long>(jpeg_len));
+    if (hdr_len <= 0 ||
+        !writeClientAll(client, reinterpret_cast<const uint8_t *>(part_hdr), static_cast<size_t>(hdr_len)) ||
+        !writeClientAll(client, frame_buf, jpeg_len) ||
+        !writeClientAll(client, reinterpret_cast<const uint8_t *>("\r\n"), 2)) {
+      stop_reason = stream_stop_requested ? "stop_api" : "write_closed";
+      break;
+    }
+
+    total_frames++;
+    fps_frames++;
+    const unsigned long fps_dt = millis() - fps_window_ms;
+    if (fps_dt >= 500) {
+      stream_fps_x10 = static_cast<uint16_t>((static_cast<uint32_t>(fps_frames) * 10000UL) / fps_dt);
+      fps_frames = 0;
+      fps_window_ms = millis();
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+
+  heap_caps_free(frame_buf);
+  camera_wifi_stream_stop();
+  client.stop();
+  stream_running = false;
+  stream_stop_requested = false;
+  stream_fps_x10 = 0;
+  stream_remaining_s = 0;
+  Serial.printf("Remote camera stream stopped reason=%s frames=%lu\n",
+                stop_reason, static_cast<unsigned long>(total_frames));
+}
+
+void cameraStreamServerTask(void *param) {
+  (void)param;
+  for (;;) {
+    if (stream_server_started && wifi_snapshot().connected) {
+      WiFiClient client = stream_server.available();
+      if (client) {
+        serveStreamClient(client);
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(25));
+  }
+}
+
 void handleNotFound() {
   sendJsonCorsHeaders();
   server.send(404, "application/json", "{\"ok\":false,\"reason\":\"not_found\"}");
@@ -586,10 +841,26 @@ void startServerIfNeeded() {
     server.on("/api/command", HTTP_OPTIONS, handleCommandOptions);
     server.on("/api/command", HTTP_POST, handleCommandPost);
     server.on("/api/camera/snapshot", HTTP_GET, handleCameraSnapshot);
+    server.on("/api/camera/stream/stop", HTTP_POST, handleCameraStreamStop);
     server.onNotFound(handleNotFound);
     server.begin();
     server_started = true;
     Serial.printf("Remote HTTP server ready http://%s/\n", wifi_snapshot().ip);
+  }
+  if (!stream_server_started) {
+    stream_server.begin();
+    stream_server.setNoDelay(true);
+    stream_server_started = true;
+    xTaskCreatePinnedToCore(
+        cameraStreamServerTask,
+        "cam_mjpeg_srv",
+        6144,
+        nullptr,
+        tskIDLE_PRIORITY + 1,
+        nullptr,
+        0);
+    Serial.printf("Remote camera stream ready http://%s:%u/stream\n",
+                  wifi_snapshot().ip, static_cast<unsigned>(STREAM_PORT));
   }
   if (!mdns_started) {
     if (MDNS.begin(MDNS_HOSTNAME)) {

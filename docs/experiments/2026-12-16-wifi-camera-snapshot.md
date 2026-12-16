@@ -29,3 +29,15 @@ Adds thermal-safe, on-demand wireless OV2640 JPEG snapshot capture to the built-
   - Direct Wi-Fi HTTP fetch `GET http://192.168.1.6/api/camera/snapshot?size=VGA` -> **HTTP 200**, `9947 bytes`, valid JPEG `SOI/EOI = ffd8 / ffd9`, `640x480`, `983 ms`, `25.7 °C`.
   - Immediate HTTP retry -> **HTTP 429** `{"ok":false,"reason":"COOLDOWN"}`.
   - Post-capture `CAM INFO`: `free_psram=8371011` (zero PSRAM leak), microphone capture `read_errors=0`.
+
+## Live MJPEG Streaming Extension (Port 81)
+
+Added bounded, thermal-safe Wi-Fi live MJPEG streaming on Port 81 (`http://<IP>:81/stream?size=QVGA|VGA`) served by a dedicated Core-0 FreeRTOS task (`cam_mjpeg_srv`) so Port 80 stays fully responsive:
+
+- **Guardrails**: 10 MHz ECO double-buffer (`CAMERA_GRAB_LATEST`), hard **60-second** session cap, **72.0 °C** thermal cutoff, immediate `esp_camera_deinit()` on client close or `POST /api/camera/stream/stop`, mutual exclusion with PCM/serial/Round Display camera.
+- **Web UI**: **Live / Stop** toggle button in `http://<IP>/` showing real-time FPS, remaining countdown seconds, and chip temperature via `GET /api/status`.
+- **Build**: RAM 77,868 / 327,680 bytes (23.8%), Flash 1,688,445 / 3,342,336 bytes (50.5%), zero warnings.
+- **Live over-the-air benchmark** (`http://192.168.1.6:81/stream?size=QVGA`):
+  - **38 verified JPEG frames (`ffd8..ffd9`) in 3.58 s = 10.6 FPS** over 2.4 GHz Wi-Fi.
+  - Concurrent `GET http://192.168.1.6/api/status` responded immediately during streaming (`streaming: true, remaining_s: 60, temp_c_x10: 287` = 28.7 °C).
+  - `POST /api/camera/stream/stop` stopped and deinitialized the camera immediately (`streaming: false`, 29.7 °C).

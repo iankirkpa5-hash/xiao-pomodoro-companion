@@ -44,3 +44,10 @@ struct CameraSnapshotResult {
 // immediate esp_camera_deinit() on every exit path. Caller must free with camera_snapshot_free().
 CameraSnapshotResult camera_capture_wifi_snapshot(const char *size_name, bool pcm_busy);
 void camera_snapshot_free(CameraSnapshotResult &snap);
+
+// Thermal-safe bounded Wi-Fi MJPEG stream hardware session (off at boot;
+// caller must always call camera_wifi_stream_stop() on exit/error/timeout).
+const char *camera_wifi_stream_start(const char *size_name, bool pcm_busy);
+bool camera_wifi_stream_grab_copy(uint8_t *dst_buf, size_t dst_cap, size_t &out_len);
+void camera_wifi_stream_stop();
+bool camera_wifi_stream_is_active();
