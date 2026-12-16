@@ -17,6 +17,7 @@ ALLOWED_ACTIONS = frozenset(
         "SET_BRIGHTNESS_100",
         "CLEAR_STATS",
         "SHOW_MESSAGE",
+        "SET_COMPANION",
     }
 )
 
@@ -29,6 +30,7 @@ COMPANION_PREFIX = {
 }
 
 MAX_MESSAGE_LEN = 32
+MAX_COMPANION_PAYLOAD_LEN = 48
 
 
 def sanitize_ascii_message(text):
@@ -60,6 +62,20 @@ def format_companion_message(state, task=""):
     return msg[:MAX_MESSAGE_LEN]
 
 
+def format_companion_payload(state, task=""):
+    """Format SET_COMPANION payload: '<state>' or '<state>|<clean_task>' (<=48 ASCII chars)."""
+    key = str(state or "").strip().lower()
+    if key not in COMPANION_PREFIX:
+        return None
+    if key == "idle":
+        return "idle"
+    clean_task = sanitize_ascii_message(str(task or "").replace("|", " "))
+    if not clean_task:
+        return key
+    max_task = MAX_COMPANION_PAYLOAD_LEN - len(key) - 1
+    return f"{key}|{clean_task[:max_task]}"
+
+
 def validate_command(action, text=None):
     """Validate structured command against strict allowlist before forwarding."""
     if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
@@ -69,6 +85,16 @@ def validate_command(action, text=None):
         if not clean:
             return False, "invalid_message", ""
         return True, "", clean
+    if action == "SET_COMPANION":
+        raw = str(text or "").strip()
+        if "|" in raw:
+            st, task = raw.split("|", 1)
+        else:
+            st, task = raw, ""
+        payload = format_companion_payload(st, task)
+        if payload is None:
+            return False, "invalid_companion", ""
+        return True, "", payload
     return True, "", ""
 
 
@@ -98,7 +124,7 @@ class XiaoDeviceClient:
             }
 
         payload = {"action": action}
-        if action == "SHOW_MESSAGE":
+        if action in ("SHOW_MESSAGE", "SET_COMPANION"):
             payload["text"] = clean_text
         raw = json.dumps(payload).encode("utf-8")
         req = Request(

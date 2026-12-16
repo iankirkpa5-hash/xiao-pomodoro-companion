@@ -91,7 +91,12 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 /* Column 3: Companion */
 .comp-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .banner-preview{background:var(--panel);border:1px solid #182b44;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px;margin-top:auto}
-.round-lcd{background:radial-gradient(circle at 50% 35%,#132742,#07101d);border:2px solid #2a476d;border-radius:12px;padding:10px 12px;text-align:center;font-family:ui-monospace,Consolas,monospace;font-size:13px;font-weight:700;color:#8ee8ff;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.round-lcd{background:radial-gradient(circle at 50% 35%,#132742,#07101d);border:2px solid #2a476d;border-radius:12px;padding:10px 12px;text-align:center;font-family:ui-monospace,Consolas,monospace;font-size:13px;font-weight:700;color:#8ee8ff;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color .2s,color .2s}
+.round-lcd.thinking{border-color:var(--blue);color:#8ac7ff}
+.round-lcd.working{border-color:var(--amber);color:#ffd585}
+.round-lcd.done{border-color:var(--green);color:#7ee6a1}
+.round-lcd.error{border-color:var(--red);color:#ff9f99}
+.wh-bar{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px}
 
 /* Row 2 Left: Wi-Fi Panel */
 .wifi-summary{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
@@ -295,6 +300,13 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         <div class="card-title">7 天專注統計 & SQLite 紀錄</div>
         <span id="weekTotal" class="pill ok">0 sessions</span>
       </div>
+      <div class="wh-bar">
+        <span id="whStatus" class="muted">Webhook: 檢查中...</span>
+        <div class="row nowrap" style="gap:5px">
+          <button class="compact primary" onclick="syncWebhook()">一鍵同步 Webhook</button>
+          <button class="compact" onclick="testWebhook()">測試回傳</button>
+        </div>
+      </div>
       <div id="chart" class="chart"></div>
       <div class="card-head" style="margin-top:2px">
         <div class="tabs">
@@ -448,6 +460,13 @@ function applyStatusPayload(st, hostLabel, sourceMode){
     $('camPill').textContent = lanOnline ? '鏡頭就緒' : '需 LAN 連線';
     $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
   }
+
+  const wh = st.webhook || {};
+  if (wh.enabled){
+    $('whStatus').textContent = `Webhook 已啟用 → ${wh.target || '--'}（成功 ${wh.sent||0} / 失敗 ${wh.fail||0}）`;
+  } else {
+    $('whStatus').textContent = 'Webhook 未綁定（點擊右側「一鍵同步」自動將專注完成事件寫入 SQLite）';
+  }
 }
 
 async function loadOverview(){
@@ -477,6 +496,7 @@ async function loadOverview(){
       const cls = { thinking:'blue', working:'amber', done:'ok', error:'red' }[d.companion.state] || '';
       $('compPill').className = 'pill ' + cls;
       $('lcdPreview').textContent = d.companion.message || 'Ready';
+      $('lcdPreview').className = 'round-lcd ' + (d.companion.state || '');
       $('compTime').textContent = shortTs(d.companion.updated_utc) + ' UTC';
     }
 
@@ -563,6 +583,36 @@ async function refreshNow(){
   await fetch('/api/poll', { method:'POST' });
   await loadOverview();
   setToast('狀態已更新');
+}
+
+async function syncWebhook(){
+  if (!lanOnline){ setToast('同步 Webhook 需要 XIAO 連上 LAN Wi-Fi'); return; }
+  setToast('正在將 XIAO Outbound Webhook 綁定至本機 Gateway SQLite...');
+  try{
+    const r = await fetch('/api/webhook/sync', { method:'POST' });
+    const d = await r.json();
+    if (d.ok){
+      setToast(`已同步 Webhook → ${d.url}${d.test_queued ? '（已觸發測試回傳）' : ''}`);
+      setTimeout(loadOverview, 900);
+    } else {
+      setToast('Webhook 同步失敗：' + (d.reason || 'err'));
+    }
+  }catch(_){
+    setToast('Webhook 同步請求失敗');
+  }
+}
+
+async function testWebhook(){
+  if (!lanOnline){ setToast('測試回傳需要 XIAO 連上 LAN Wi-Fi'); return; }
+  setToast('正在觸發 XIAO 發送 WEBHOOK_TEST 到本機 SQLite...');
+  try{
+    const r = await fetch('/api/webhook/test', { method:'POST' });
+    const d = await r.json();
+    setToast(d.ok ? '已排入 WEBHOOK_TEST，稍候將顯示於事件紀錄' : ('無法發送：' + (d.reason || 'disabled')));
+    setTimeout(loadOverview, 900);
+  }catch(_){
+    setToast('測試回傳失敗');
+  }
 }
 
 /* CAMERA (Proxied through Gateway -> 100% immune to FlClash proxy!) */

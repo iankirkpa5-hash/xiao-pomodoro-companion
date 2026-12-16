@@ -4,6 +4,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from gateway.db import GatewayDB, utc_now_iso
 from gateway.device_client import (
     XiaoDeviceClient,
     format_companion_message,
+    format_companion_payload,
     validate_command,
 )
 
@@ -24,12 +26,36 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 16384
 
 
+def detect_local_lan_ip(target_host="192.168.1.1"):
+    """Return local LAN IP address routed toward target_host without sending packets."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((target_host or "192.168.1.1", 80))
+        ip = sock.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    return "127.0.0.1"
+
+
 class GatewayRuntime:
-    def __init__(self, db, client=None, default_device_id="xiao-pomodoro", default_host=None, poll_interval_s=5.0):
+    def __init__(
+        self,
+        db,
+        client=None,
+        default_device_id="xiao-pomodoro",
+        default_host=None,
+        poll_interval_s=5.0,
+        listen_port=8800,
+    ):
         self.db = db
         self.client = client or XiaoDeviceClient()
         self.default_device_id = default_device_id
         self.poll_interval_s = poll_interval_s
+        self.listen_port = int(listen_port)
         self._stop_event = threading.Event()
         self._poll_thread = None
         self._companion_lock = threading.Lock()
@@ -150,9 +176,52 @@ class GatewayRuntime:
 
         push_result = None
         if push and self.db.get_device(target_id) is not None:
-            _, push_result = self.dispatch_command(target_id, "SHOW_MESSAGE", msg, source=source)
+            comp_payload = format_companion_payload(key, task)
+            _, push_result = self.dispatch_command(target_id, "SET_COMPANION", comp_payload, source=source)
+            # Graceful fallback to SHOW_MESSAGE for older firmware without SET_COMPANION.
+            if push_result and not push_result.get("ok") and push_result.get("reason") == "unknown_action":
+                _, push_result = self.dispatch_command(target_id, "SHOW_MESSAGE", msg, source=source)
 
         return 200, {"ok": True, "companion": snapshot, "push": push_result}
+
+    def suggested_webhook_url(self, device_id=None):
+        host = self.get_default_host(device_id) or "192.168.1.1"
+        lan_ip = detect_local_lan_ip(host)
+        return f"http://{lan_ip}:{self.listen_port}/api/events"
+
+    def sync_device_webhook(self, custom_url=None, device_id=None, send_test=True):
+        host = self.get_default_host(device_id)
+        if not host:
+            return 404, {"ok": False, "reason": "device_not_found"}
+        target_url = str(custom_url or "").strip() or self.suggested_webhook_url(device_id)
+        code, _, raw, _ = self.client.proxy_request(
+            host, "POST", "/api/webhook/set", body={"url": target_url}, timeout_s=5.0
+        )
+        try:
+            set_res = json.loads(raw.decode("utf-8"))
+        except Exception:
+            set_res = {"ok": False, "reason": "invalid_device_response"}
+        if code != 200 or not set_res.get("ok"):
+            return code, {"ok": False, "url": target_url, "reason": set_res.get("reason", "webhook_set_failed")}
+
+        test_queued = False
+        if send_test:
+            tcode, _, traw, _ = self.client.proxy_request(host, "POST", "/api/webhook/test", timeout_s=4.0)
+            try:
+                tres = json.loads(traw.decode("utf-8"))
+                test_queued = tcode == 200 and bool(tres.get("queued"))
+            except Exception:
+                test_queued = False
+
+        ok_st, status_obj, _ = self.client.fetch_status(host)
+        if ok_st:
+            self.db.upsert_device(device_id or self.default_device_id, host, online=True, status_obj=status_obj)
+        return 200, {
+            "ok": True,
+            "url": target_url,
+            "target": set_res.get("target", target_url),
+            "test_queued": test_queued,
+        }
 
 
 def make_handler(runtime, quiet=False):
@@ -247,6 +316,7 @@ def make_handler(runtime, quiet=False):
                         "recent_events": runtime.db.recent_events(limit=30),
                         "recent_commands": runtime.db.recent_commands(limit=20),
                         "companion": runtime.get_companion_state(),
+                        "gateway_webhook_url": runtime.suggested_webhook_url(),
                     },
                 )
                 return
@@ -351,6 +421,34 @@ def make_handler(runtime, quiet=False):
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
+            if path == "/api/webhook/clear":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/webhook/clear", timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/webhook/test":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/webhook/test", timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/webhook/sync":
+                custom_url = None
+                send_test = True
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    body, err = self._read_json_body()
+                    if err is not None:
+                        self._send_json(400, {"ok": False, "reason": err})
+                        return
+                    custom_url = body.get("url")
+                    send_test = bool(body.get("test", True))
+                code, res = runtime.sync_device_webhook(custom_url=custom_url, send_test=send_test)
+                self._send_json(code, res)
+                return
+
             body, err = self._read_json_body()
             if err is not None:
                 self._send_json(400, {"ok": False, "reason": err})
@@ -438,6 +536,7 @@ def create_gateway_server(
         poll_interval_s=poll_interval_s,
     )
     server = ThreadingHTTPServer((host, port), make_handler(runtime, quiet=quiet))
+    runtime.listen_port = int(server.server_address[1])
     return server, runtime
 
 

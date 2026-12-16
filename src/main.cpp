@@ -17,6 +17,10 @@
 
 constexpr uint32_t SESSION_FEEDBACK_MS = 2000;
 constexpr uint32_t REMOTE_MESSAGE_DISPLAY_MS = 5000;
+constexpr uint32_t COMPANION_ACTIVE_TIMEOUT_MS = 180000;
+constexpr uint32_t COMPANION_DONE_DISPLAY_MS = 12000;
+constexpr uint32_t COMPANION_ERROR_DISPLAY_MS = 30000;
+constexpr uint32_t COMPANION_ANIM_INTERVAL_MS = 450;
 constexpr uint32_t IDLE_SCREEN_DELAY_MS = 60000;
 constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
 constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
@@ -29,6 +33,13 @@ bool session_feedback_active = false;
 unsigned long session_feedback_until_ms = 0;
 bool remote_message_active = false;
 unsigned long remote_message_until_ms = 0;
+bool companion_active = false;
+CompanionState companion_state = CompanionState::Idle;
+char companion_task[33] = "";
+unsigned long companion_until_ms = 0;
+unsigned long companion_anim_ms = 0;
+uint8_t companion_anim_step = 0;
+uint32_t companion_last_sec = UINT32_MAX;
 bool settings_active = false;
 bool wifi_view_active = false;
 unsigned long wifi_view_last_refresh_ms = 0;
@@ -447,12 +458,63 @@ void finishRemoteMessageIfReady(unsigned long now) {
   }
 }
 
+const char *companionStateName(CompanionState st) {
+  switch (st) {
+    case CompanionState::Thinking: return "thinking";
+    case CompanionState::Working: return "working";
+    case CompanionState::Done: return "done";
+    case CompanionState::Error: return "error";
+    default: return "idle";
+  }
+}
+
+void currentCompanionSnapshot(
+    char *state_out,
+    size_t state_size,
+    char *task_out,
+    size_t task_size,
+    bool *active_out) {
+  if (state_out && state_size > 0) {
+    snprintf(state_out, state_size, "%s", companionStateName(companion_state));
+  }
+  if (task_out && task_size > 0) {
+    snprintf(task_out, task_size, "%s", companion_task);
+  }
+  if (active_out) {
+    *active_out = companion_active;
+  }
+}
+
+void updateCompanionView(unsigned long now) {
+  if (!companion_active) {
+    return;
+  }
+  if (static_cast<long>(now - companion_until_ms) >= 0) {
+    companion_active = false;
+    companion_state = CompanionState::Idle;
+    paused_since_ms = now;
+    ui_draw_static_pomodoro_home();
+    return;
+  }
+  const bool sec_changed = (remaining_seconds != companion_last_sec);
+  const bool anim_due = (now - companion_anim_ms >= COMPANION_ANIM_INTERVAL_MS);
+  if (anim_due || sec_changed) {
+    if (anim_due) {
+      companion_anim_ms = now;
+      companion_anim_step++;
+    }
+    companion_last_sec = remaining_seconds;
+    ui_draw_companion_screen(companion_state, companion_task, companion_anim_step, false);
+  }
+}
+
 const char *currentUiScreenName() {
   if (camera_view_active || camera_error_active) return "camera";
   if (wifi_view_active) return "wifi";
   if (ble_view_active) return "ble";
   if (settings_active) return "settings";
   if (session_feedback_active) return "feedback";
+  if (companion_active) return "companion";
   if (remote_message_active) return "message";
   if (idle_screen_active) return "idle";
   return "home";
@@ -484,7 +546,7 @@ void applyFocusMinutesFromRemote(uint32_t new_focus_minutes, unsigned long now) 
     restartCountdownAt(now);
   }
   idle_screen_active = false;
-  if (!remote_message_active) {
+  if (!remote_message_active && !companion_active) {
     ui_draw_static_pomodoro_home();
   }
 }
@@ -507,6 +569,7 @@ RemoteCommandResult executeRemoteAction(
       idle_screen_active = false;
       break_awaiting_ack = false;
       remote_message_active = false;
+      companion_active = false;
       setRunning(true);
       restartCountdownAt(now);
       ui_draw_static_pomodoro_home();
@@ -524,7 +587,7 @@ RemoteCommandResult executeRemoteAction(
       }
       setRunning(false);
       paused_since_ms = now;
-      if (!remote_message_active && !idle_screen_active) {
+      if (!remote_message_active && !companion_active && !idle_screen_active) {
         ui_draw_status_text();
       }
       webhook_emit(
@@ -539,6 +602,7 @@ RemoteCommandResult executeRemoteAction(
       idle_screen_active = false;
       break_awaiting_ack = false;
       remote_message_active = false;
+      companion_active = false;
       mode = SessionMode::Focus;
       setRunning(false);
       resetTimerForCurrentSession(now);
@@ -572,11 +636,70 @@ RemoteCommandResult executeRemoteAction(
       return {200, true, true, "stats_cleared"};
     case RemoteAction::ShowMessage:
       idle_screen_active = false;
+      companion_active = false;
       remote_message_active = true;
       remote_message_until_ms = now + REMOTE_MESSAGE_DISPLAY_MS;
       paused_since_ms = now;
       ui_draw_remote_message(message_text);
       return {200, true, true, "message_shown"};
+    case RemoteAction::SetCompanion: {
+      // Payload format: "<state>" or "<state>|<task>"
+      const char *raw = message_text ? message_text : "";
+      const char *sep = strchr(raw, '|');
+      char st_buf[16] = "";
+      const char *task_src = "";
+      if (sep != nullptr) {
+        size_t slen = static_cast<size_t>(sep - raw);
+        if (slen >= sizeof(st_buf)) slen = sizeof(st_buf) - 1;
+        memcpy(st_buf, raw, slen);
+        st_buf[slen] = '\0';
+        task_src = sep + 1;
+      } else {
+        strncpy(st_buf, raw, sizeof(st_buf) - 1);
+      }
+
+      CompanionState next_state = CompanionState::Idle;
+      uint32_t duration_ms = COMPANION_ACTIVE_TIMEOUT_MS;
+      if (strcmp(st_buf, "idle") == 0) {
+        companion_state = CompanionState::Idle;
+        companion_task[0] = '\0';
+        const bool was_active = companion_active;
+        companion_active = false;
+        if (was_active) {
+          paused_since_ms = now;
+          ui_draw_static_pomodoro_home();
+        }
+        return {200, true, true, "companion_idle"};
+      } else if (strcmp(st_buf, "thinking") == 0) {
+        next_state = CompanionState::Thinking;
+        duration_ms = COMPANION_ACTIVE_TIMEOUT_MS;
+      } else if (strcmp(st_buf, "working") == 0) {
+        next_state = CompanionState::Working;
+        duration_ms = COMPANION_ACTIVE_TIMEOUT_MS;
+      } else if (strcmp(st_buf, "done") == 0) {
+        next_state = CompanionState::Done;
+        duration_ms = COMPANION_DONE_DISPLAY_MS;
+      } else if (strcmp(st_buf, "error") == 0) {
+        next_state = CompanionState::Error;
+        duration_ms = COMPANION_ERROR_DISPLAY_MS;
+      } else {
+        return {400, false, false, "invalid_companion_state"};
+      }
+
+      idle_screen_active = false;
+      remote_message_active = false;
+      companion_active = true;
+      companion_state = next_state;
+      strncpy(companion_task, task_src, sizeof(companion_task) - 1);
+      companion_task[sizeof(companion_task) - 1] = '\0';
+      companion_until_ms = now + duration_ms;
+      companion_anim_ms = now;
+      companion_anim_step = 0;
+      companion_last_sec = remaining_seconds;
+      paused_since_ms = now;
+      ui_draw_companion_screen(companion_state, companion_task, 0, true);
+      return {200, true, true, "companion_updated"};
+    }
     default:
       return {400, false, false, "unknown_action"};
   }
@@ -596,7 +719,7 @@ void switchSession(unsigned long now) {
 }
 
 void updateIdleScreen(unsigned long now) {
-  if (settings_active || session_feedback_active || remote_message_active ||
+  if (settings_active || session_feedback_active || remote_message_active || companion_active ||
       wifi_view_active || ble_view_active || camera_view_active || camera_error_active || running) {
     paused_since_ms = now;
     return;
@@ -640,12 +763,13 @@ void wakeFromIdleToFocus(unsigned long now) {
 void updateCountdown(unsigned long now) {
   const bool changed = advanceTimer(now);
 
-  if (changed && !remote_message_active) {
+  if (changed && !remote_message_active && !companion_active) {
     ui_render_tick();
   }
 
   if (isTimerComplete()) {
     remote_message_active = false;
+    companion_active = false;
     Serial.println("Session complete");
     const bool completed_focus = mode == SessionMode::Focus;
     uint32_t completed_count = stats_completed_focus_count();
@@ -678,6 +802,16 @@ void handleInput(unsigned long now) {
     if (event != InputEvent::None) {
       camera_error_active = false;
       restorePomodoroFromSnapshot(now);
+    }
+    return;
+  }
+  if (companion_active) {
+    if (event != InputEvent::None) {
+      companion_active = false;
+      companion_state = CompanionState::Idle;
+      paused_since_ms = now;
+      ui_draw_static_pomodoro_home();
+      Serial.println("Companion screen dismissed");
     }
     return;
   }
@@ -878,7 +1012,7 @@ void setup() {
   Serial.println("Display initialized");
   wifi_begin();
   webhook_begin();
-  remote_control_begin({currentUiScreenName, executeRemoteAction});
+  remote_control_begin({currentUiScreenName, executeRemoteAction, currentCompanionSnapshot});
   ble_service_begin();
 }
 
@@ -887,6 +1021,7 @@ void loop() {
 
   finishSessionFeedbackIfReady(now);
   finishRemoteMessageIfReady(now);
+  updateCompanionView(now);
   handleInput(now);
   updateCameraView(millis());
   updateWifiView(now);
@@ -897,7 +1032,7 @@ void loop() {
   }
   updateIdleScreen(now);
   microphone_update(now);
-  if (!settings_active && !session_feedback_active && !remote_message_active &&
+  if (!settings_active && !session_feedback_active && !remote_message_active && !companion_active &&
       !idle_screen_active && !wifi_view_active && !ble_view_active &&
       !camera_view_active && !camera_error_active) {
     ui_draw_microphone_status(microphone_level_label());

@@ -29,7 +29,7 @@ constexpr size_t STREAM_BUF_BYTES = 65536;       // 64 KiB PSRAM frame copy buff
 
 WebServer server(HTTP_PORT);
 WiFiServer stream_server(STREAM_PORT);
-RemoteDeviceHooks device_hooks = {nullptr, nullptr};
+RemoteDeviceHooks device_hooks = {nullptr, nullptr, nullptr};
 bool server_started = false;
 bool stream_server_started = false;
 bool mdns_started = false;
@@ -448,10 +448,14 @@ bool parseActionName(const char *name, RemoteAction &out_action) {
     out_action = RemoteAction::ShowMessage;
     return true;
   }
+  if (strcmp(name, "SET_COMPANION") == 0) {
+    out_action = RemoteAction::SetCompanion;
+    return true;
+  }
   return false;
 }
 
-bool sanitizeMessageText(const char *raw, char *out, size_t out_size) {
+bool sanitizeAsciiRange(const char *raw, char *out, size_t out_size, size_t max_len) {
   if (raw == nullptr || out_size < 2) {
     return false;
   }
@@ -463,7 +467,7 @@ bool sanitizeMessageText(const char *raw, char *out, size_t out_size) {
   while (len > 0 && raw[len - 1] == ' ') {
     --len;
   }
-  if (len == 0 || len > REMOTE_MESSAGE_MAX_LEN || len >= out_size) {
+  if (len == 0 || len > max_len || len >= out_size) {
     return false;
   }
   for (size_t i = 0; i < len; ++i) {
@@ -475,6 +479,10 @@ bool sanitizeMessageText(const char *raw, char *out, size_t out_size) {
   }
   out[len] = '\0';
   return true;
+}
+
+bool sanitizeMessageText(const char *raw, char *out, size_t out_size) {
+  return sanitizeAsciiRange(raw, out, out_size, REMOTE_MESSAGE_MAX_LEN);
 }
 
 // Minimal bounded JSON string field extractor for flat {"action":"...","text":"..."}.
@@ -541,12 +549,18 @@ RemoteCommandResult dispatchCommand(
     return {400, false, false, "unknown_action"};
   }
 
-  char clean_msg[REMOTE_MESSAGE_MAX_LEN + 1] = "";
+  char clean_msg[REMOTE_COMPANION_PAYLOAD_MAX_LEN + 1] = "";
   if (action == RemoteAction::ShowMessage) {
     if (!sanitizeMessageText(raw_text, clean_msg, sizeof(clean_msg))) {
       commands_rejected++;
       Serial.printf("Remote cmd rejected (%s): invalid_message\n", source);
       return {400, false, false, "invalid_message"};
+    }
+  } else if (action == RemoteAction::SetCompanion) {
+    if (!sanitizeAsciiRange(raw_text, clean_msg, sizeof(clean_msg), REMOTE_COMPANION_PAYLOAD_MAX_LEN)) {
+      commands_rejected++;
+      Serial.printf("Remote cmd rejected (%s): invalid_companion\n", source);
+      return {400, false, false, "invalid_companion"};
     }
   }
 
@@ -594,7 +608,21 @@ void handleStatus() {
     snprintf(iso_time, sizeof(iso_time), "null");
   }
 
-  char body[680];
+  char comp_state[16] = "idle";
+  char comp_task[36] = "";
+  bool comp_active = false;
+  if (device_hooks.companion_snapshot != nullptr) {
+    device_hooks.companion_snapshot(
+        comp_state, sizeof(comp_state), comp_task, sizeof(comp_task), &comp_active);
+  }
+  // Escape double quotes or backslashes in comp_task defensively for valid JSON.
+  for (size_t i = 0; comp_task[i] != '\0'; ++i) {
+    if (comp_task[i] == '"' || comp_task[i] == '\\') {
+      comp_task[i] = ' ';
+    }
+  }
+
+  char body[960];
   snprintf(
       body,
       sizeof(body),
@@ -603,7 +631,8 @@ void handleStatus() {
       "\"focus_minutes\":%lu,\"brightness\":%lu,\"mic\":\"%s\",\"ui_screen\":\"%s\","
       "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"gateway\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
       "\"channel\":%ld,\"cred_source\":\"%s\",\"net_detail\":\"%s\",\"ntp_synced\":%s,\"time\":%s},"
-      "\"webhook\":{\"enabled\":%s,\"sent\":%lu,\"fail\":%lu},"
+      "\"webhook\":{\"enabled\":%s,\"target\":\"%s\",\"sent\":%lu,\"fail\":%lu,\"last_http\":%ld},"
+      "\"companion\":{\"active\":%s,\"state\":\"%s\",\"task\":\"%s\"},"
       "\"remote\":{\"handled\":%lu,\"rejected\":%lu},"
       "\"camera\":{\"streaming\":%s,\"fps_x10\":%u,\"remaining_s\":%lu,\"temp_c_x10\":%ld}}",
       APP_VERSION,
@@ -627,8 +656,13 @@ void handleStatus() {
       ws.ntp_synced ? "true" : "false",
       iso_time,
       wh.enabled ? "true" : "false",
+      wh.masked_target,
       static_cast<unsigned long>(wh.sent_count),
       static_cast<unsigned long>(wh.fail_count),
+      static_cast<long>(wh.last_http_code),
+      comp_active ? "true" : "false",
+      comp_state,
+      comp_task,
       static_cast<unsigned long>(commands_handled),
       static_cast<unsigned long>(commands_rejected),
       stream_running ? "true" : "false",
@@ -649,7 +683,7 @@ void handleCommandOptions() {
 
 void handleCommandPost() {
   char action_buf[28] = "";
-  char text_buf[REMOTE_MESSAGE_MAX_LEN + 8] = "";
+  char text_buf[REMOTE_COMPANION_PAYLOAD_MAX_LEN + 8] = "";
 
   if (server.hasArg("action")) {
     const String a = server.arg("action");
@@ -831,6 +865,47 @@ void handleWifiNetCheckPost() {
            ok ? "true" : "false", ws.net_check_detail);
   sendJsonCorsHeaders();
   server.send(200, "application/json", resp);
+}
+
+void handleWebhookSetPost() {
+  char url[148] = "";
+  if (server.hasArg("plain")) {
+    const String plain = server.arg("plain");
+    if (plain.length() > 0 && plain.length() <= MAX_BODY_LEN) {
+      extractJsonStringField(plain.c_str(), "url", url, sizeof(url));
+    }
+  }
+  if (!webhook_set_url(url)) {
+    sendJsonCorsHeaders();
+    server.send(400, "application/json", "{\"ok\":false,\"reason\":\"invalid_url\"}");
+    return;
+  }
+  const WebhookStats wh = webhook_stats();
+  char resp[160];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"enabled\":%s,\"target\":\"%s\"}",
+           wh.enabled ? "true" : "false", wh.masked_target);
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", resp);
+}
+
+void handleWebhookClearPost() {
+  webhook_clear_url();
+  const WebhookStats wh = webhook_stats();
+  char resp[160];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"enabled\":%s,\"target\":\"%s\"}",
+           wh.enabled ? "true" : "false", wh.masked_target);
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", resp);
+}
+
+void handleWebhookTestPost() {
+  const bool queued = webhook_send_test();
+  sendJsonCorsHeaders();
+  if (!queued) {
+    server.send(400, "application/json", "{\"ok\":false,\"reason\":\"webhook_disabled_or_full\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true,\"queued\":true}");
 }
 
 bool writeClientAll(WiFiClient &client, const uint8_t *data, size_t len) {
@@ -1022,6 +1097,9 @@ void startServerIfNeeded() {
     server.on("/api/wifi/connect", HTTP_POST, handleWifiConnectPost);
     server.on("/api/wifi/clear", HTTP_POST, handleWifiClearPost);
     server.on("/api/wifi/netcheck", HTTP_POST, handleWifiNetCheckPost);
+    server.on("/api/webhook/set", HTTP_POST, handleWebhookSetPost);
+    server.on("/api/webhook/clear", HTTP_POST, handleWebhookClearPost);
+    server.on("/api/webhook/test", HTTP_POST, handleWebhookTestPost);
     server.onNotFound(handleNotFound);
     server.begin();
     server_started = true;

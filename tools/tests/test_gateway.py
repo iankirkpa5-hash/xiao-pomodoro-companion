@@ -17,6 +17,7 @@ from gateway.db import GatewayDB, local_today_str
 from gateway.device_client import (
     ALLOWED_ACTIONS,
     format_companion_message,
+    format_companion_payload,
     sanitize_ascii_message,
     validate_command,
 )
@@ -67,6 +68,10 @@ class FakeXiaoClient:
                 json.dumps({"scanning": False, "seq": 2, "aps": [{"s": "Home24", "r": -42, "c": 6, "o": False}]}).encode("utf-8"),
                 {},
             )
+        if path == "/api/webhook/set":
+            return 200, "application/json", json.dumps({"ok": True, "enabled": True, "target": body["url"]}).encode("utf-8"), {}
+        if path == "/api/webhook/test":
+            return 200, "application/json", json.dumps({"ok": True, "queued": True}).encode("utf-8"), {}
         return 200, "application/json", json.dumps({"ok": True, "path": path}).encode("utf-8"), {}
 
     def open_camera_stream(self, host, size="QVGA", timeout_s=8.0):
@@ -84,11 +89,22 @@ class DeviceClientUnitTests(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertEqual(reason, "")
                 self.assertEqual(clean, "Hello XIAO!")
+            elif act == "SET_COMPANION":
+                ok, reason, clean = validate_command(act, "thinking|Review API")
+                self.assertTrue(ok)
+                self.assertEqual(reason, "")
+                self.assertEqual(clean, "thinking|Review API")
             else:
                 ok, reason, clean = validate_command(act)
                 self.assertTrue(ok)
                 self.assertEqual(reason, "")
                 self.assertEqual(clean, "")
+
+    def test_format_companion_payload(self):
+        self.assertEqual(format_companion_payload("thinking", "Build | FW"), "thinking|Build FW")
+        self.assertEqual(format_companion_payload("idle", "ignored"), "idle")
+        self.assertIsNone(format_companion_payload("bogus", "x"))
+        self.assertLessEqual(len(format_companion_payload("working", "X" * 80)), 48)
 
     def test_validate_rejects_unknown_and_empty_message(self):
         ok, reason, _ = validate_command("REBOOT_NOW")
@@ -254,8 +270,8 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertEqual(res["companion"]["message"], "Think: Inspecting API")
-        self.assertEqual(self.client.commands[-1]["action"], "SHOW_MESSAGE")
-        self.assertEqual(self.client.commands[-1]["text"], "Think: Inspecting API")
+        self.assertEqual(self.client.commands[-1]["action"], "SET_COMPANION")
+        self.assertEqual(self.client.commands[-1]["text"], "thinking|Inspecting API")
 
         # Wrap a succeeding command -> working + done
         self.client.commands.clear()
@@ -267,8 +283,9 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(rc_ok, 0)
         self.assertEqual(len(self.client.commands), 2)
-        self.assertEqual(self.client.commands[0]["text"], "Work: PyCheck")
-        self.assertTrue(self.client.commands[1]["text"].startswith("Done: PyCheck"))
+        self.assertEqual(self.client.commands[0]["action"], "SET_COMPANION")
+        self.assertEqual(self.client.commands[0]["text"], "working|PyCheck")
+        self.assertTrue(self.client.commands[1]["text"].startswith("done|PyCheck"))
 
         # Wrap a failing command -> working + error, preserves exit code 3
         self.client.commands.clear()
@@ -280,7 +297,7 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(rc_fail, 3)
         self.assertEqual(len(self.client.commands), 2)
-        self.assertEqual(self.client.commands[1]["text"], "Error: PyFail rc=3")
+        self.assertEqual(self.client.commands[1]["text"], "error|PyFail rc=3")
 
         # Overview reflects events and commands
         ocode, obody = self._get("/api/overview")
@@ -331,6 +348,12 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         code_n, res_n = self._post("/api/wifi/netcheck")
         self.assertEqual(code_n, 200)
         self.assertTrue(res_n["ok"])
+
+        code_wh, res_wh = self._post("/api/webhook/sync")
+        self.assertEqual(code_wh, 200)
+        self.assertTrue(res_wh["ok"])
+        self.assertTrue(res_wh["test_queued"])
+        self.assertIn("/api/events", res_wh["url"])
 
 
 if __name__ == "__main__":

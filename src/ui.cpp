@@ -632,6 +632,157 @@ void ui_draw_remote_message(const char *message) {
   resetHomeStatusCaches();
 }
 
+void ui_draw_companion_screen(
+    CompanionState state,
+    const char *task,
+    uint8_t anim_step,
+    bool full_redraw) {
+  const uint16_t background = color565(5, 10, 18);
+  const uint16_t outer = color565(14, 26, 44);
+  const uint16_t panel = color565(10, 19, 34);
+  const uint16_t white = color565(244, 248, 252);
+  const uint16_t subtle = color565(142, 168, 196);
+  const uint16_t dim = color565(34, 54, 78);
+
+  uint16_t accent = color565(79, 166, 248);  // Thinking: Electric Blue
+  const char *title = "THINKING";
+  if (state == CompanionState::Working) {
+    accent = color565(243, 181, 77);  // Working: Warm Amber
+    title = "WORKING";
+  } else if (state == CompanionState::Done) {
+    accent = color565(69, 184, 110);  // Done: Emerald Green
+    title = "DONE!";
+  } else if (state == CompanionState::Error) {
+    accent = color565(229, 91, 82);  // Error: Coral Red
+    title = "ERROR";
+  }
+
+  if (full_redraw) {
+    display->fillScreen(background);
+    display->fillCircle(120, 120, 117, outer);
+    display->fillCircle(120, 120, 109, accent);
+    display->fillCircle(120, 120, 103, panel);
+
+    // Subtle header badge
+    display->setTextSize(1);
+    display->setTextColor(subtle);
+    display->setCursor(72, 32);
+    display->print("XIAO COMPANION");
+
+    // Bold status title
+    display->setTextSize(2);
+    display->setTextColor(accent);
+    const size_t tlen = strlen(title);
+    const int16_t tx = static_cast<int16_t>(120 - static_cast<int>(tlen) * 6);
+    display->setCursor(tx < 40 ? 40 : tx, 106);
+    display->print(title);
+
+    // Wrapped task text (up to 2 lines of 20 ASCII chars)
+    const char *raw = (task != nullptr && task[0] != '\0') ? task : "Standing by";
+    const size_t len = strlen(raw);
+    display->setTextSize(1);
+    display->setTextColor(white);
+    if (len <= 20) {
+      const int16_t x = static_cast<int16_t>(120 - static_cast<int>(len) * 3);
+      display->setCursor(x < 42 ? 42 : x, 134);
+      display->print(raw);
+    } else {
+      size_t split = 20;
+      for (size_t i = 20; i > 8; --i) {
+        if (raw[i] == ' ') {
+          split = i;
+          break;
+        }
+      }
+      char line1[21] = "";
+      char line2[21] = "";
+      const size_t l1 = split > 20 ? 20 : split;
+      memcpy(line1, raw, l1);
+      line1[l1] = '\0';
+      const char *rest = raw + split;
+      while (*rest == ' ') ++rest;
+      strncpy(line2, rest, 20);
+      line2[20] = '\0';
+
+      const int16_t x1 = static_cast<int16_t>(120 - static_cast<int>(strlen(line1)) * 3);
+      const int16_t x2 = static_cast<int16_t>(120 - static_cast<int>(strlen(line2)) * 3);
+      display->setCursor(x1 < 42 ? 42 : x1, 130);
+      display->print(line1);
+      display->setCursor(x2 < 42 ? 42 : x2, 144);
+      display->print(line2);
+    }
+
+    display->drawFastHLine(58, 164, 124, dim);
+    display->setTextSize(1);
+    display->setTextColor(subtle);
+    display->setCursor(78, 194);
+    display->print("Tap to dismiss");
+
+    resetHomeStatusCaches();
+  }
+
+  // Animated expressive face / status glyph area (y=50..96)
+  display->fillRect(66, 52, 108, 44, panel);
+  if (state == CompanionState::Thinking) {
+    // Curious shifting eyes + pulsing 3 dots
+    const int16_t shift = (anim_step % 4 == 1) ? -3 : ((anim_step % 4 == 3) ? 3 : 0);
+    display->fillCircle(96 + shift, 68, 9, accent);
+    display->fillCircle(144 + shift, 68, 9, accent);
+    display->fillCircle(98 + shift, 66, 3, white);
+    display->fillCircle(146 + shift, 66, 3, white);
+    for (uint8_t i = 0; i < 3; ++i) {
+      const bool lit = (anim_step % 3) == i;
+      display->fillCircle(108 + i * 12, 88, lit ? 4 : 2, lit ? white : dim);
+    }
+  } else if (state == CompanionState::Working) {
+    // Focused visor eyes + sliding progress bar
+    display->fillRoundRect(82, 62, 28, 11, 5, accent);
+    display->fillRoundRect(130, 62, 28, 11, 5, accent);
+    display->fillRoundRect(86, 84, 68, 6, 3, dim);
+    const int16_t bar_x = static_cast<int16_t>(86 + (anim_step % 5) * 11);
+    display->fillRoundRect(bar_x, 84, 24, 6, 3, accent);
+  } else if (state == CompanionState::Done) {
+    // Happy smiling eyes (^  ^) + green check accent
+    for (int16_t t = 0; t < 3; ++t) {
+      display->drawLine(86, 74 + t, 96, 62 + t, accent);
+      display->drawLine(96, 62 + t, 106, 74 + t, accent);
+      display->drawLine(134, 74 + t, 144, 62 + t, accent);
+      display->drawLine(144, 62 + t, 154, 74 + t, accent);
+    }
+    display->fillCircle(120, 86, 5, accent);
+    display->drawFastHLine(112, 86, 16, white);
+  } else if (state == CompanionState::Error) {
+    // Crisp X  X eyes + pulsing alert dot
+    for (int16_t t = -1; t <= 1; ++t) {
+      display->drawLine(88 + t, 60, 104 + t, 76, accent);
+      display->drawLine(104 + t, 60, 88 + t, 76, accent);
+      display->drawLine(136 + t, 60, 152 + t, 76, accent);
+      display->drawLine(152 + t, 60, 136 + t, 76, accent);
+    }
+    if ((anim_step % 2) == 0) {
+      display->fillRoundRect(108, 84, 24, 6, 3, accent);
+    } else {
+      display->fillRoundRect(108, 84, 24, 6, 3, dim);
+    }
+  }
+
+  // Live mini Pomodoro countdown strip (keeps user aware of Pomodoro state!)
+  char mini[28];
+  const uint32_t mins = remaining_seconds / 60;
+  const uint32_t secs = remaining_seconds % 60;
+  snprintf(mini, sizeof(mini), "%s %02lu:%02lu %s",
+           modeLabel(),
+           static_cast<unsigned long>(mins),
+           static_cast<unsigned long>(secs),
+           running ? "RUN" : "PAUSE");
+  display->fillRect(54, 172, 132, 14, panel);
+  display->setTextSize(1);
+  display->setTextColor(running ? white : subtle);
+  const int16_t mx = static_cast<int16_t>(120 - static_cast<int>(strlen(mini)) * 3);
+  display->setCursor(mx < 54 ? 54 : mx, 175);
+  display->print(mini);
+}
+
 void ui_draw_settings(
     uint32_t focus_minutes,
     uint32_t brightness_percent,

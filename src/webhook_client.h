@@ -31,6 +31,11 @@ bool webhook_emit(
 // Snapshot stats for diagnostics or UI.
 WebhookStats webhook_stats();
 
+// Programmatic NVS webhook configuration (used by both Serial and LAN HTTP API).
+bool webhook_set_url(const char *url);
+void webhook_clear_url();
+bool webhook_send_test();
+
 // Serial command handler for "WEBHOOK ..." commands.
 bool webhook_handle_command(const char *line);
 void webhook_reject_command();

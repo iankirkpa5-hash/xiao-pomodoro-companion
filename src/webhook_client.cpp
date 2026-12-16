@@ -372,6 +372,54 @@ WebhookStats webhook_stats() {
   return copy;
 }
 
+bool webhook_set_url(const char *url) {
+  if (!isValidWebhookUrl(url)) {
+    return false;
+  }
+  Preferences prefs;
+  if (prefs.begin(NVS_NAMESPACE, false)) {
+    prefs.putString(NVS_KEY_URL, url);
+    prefs.end();
+  }
+  taskENTER_CRITICAL(&webhook_mux);
+  applyUrlLocked(url);
+  taskEXIT_CRITICAL(&webhook_mux);
+  const WebhookStats s = webhook_stats();
+  Serial.printf("WEBHOOK OK SET target=%s\n", s.masked_target);
+  return true;
+}
+
+void webhook_clear_url() {
+  Preferences prefs;
+  if (prefs.begin(NVS_NAMESPACE, false)) {
+    prefs.remove(NVS_KEY_URL);
+    prefs.end();
+  }
+  taskENTER_CRITICAL(&webhook_mux);
+  applyUrlLocked(WEBHOOK_URL);
+  taskEXIT_CRITICAL(&webhook_mux);
+  const WebhookStats s = webhook_stats();
+  Serial.printf("WEBHOOK OK CLEARED enabled=%s target=%s\n",
+                s.enabled ? "yes" : "no", s.masked_target);
+}
+
+bool webhook_send_test() {
+  const WebhookStats s = webhook_stats();
+  if (!s.enabled) {
+    return false;
+  }
+  const bool queued = webhook_emit(
+      "WEBHOOK_TEST",
+      mode,
+      running,
+      remaining_seconds,
+      stats_completed_focus_count());
+  if (queued) {
+    Serial.println("WEBHOOK QUEUED event=WEBHOOK_TEST");
+  }
+  return queued;
+}
+
 bool webhook_handle_command(const char *line) {
   if (line == nullptr) {
     return false;
@@ -386,53 +434,23 @@ bool webhook_handle_command(const char *line) {
   }
 
   if (strncmp(line, "WEBHOOK SET ", 12) == 0) {
-    const char *url = line + 12;
-    if (!isValidWebhookUrl(url)) {
+    if (!webhook_set_url(line + 12)) {
       Serial.println("WEBHOOK ERR BAD_URL");
-      return true;
     }
-    Preferences prefs;
-    if (prefs.begin(NVS_NAMESPACE, false)) {
-      prefs.putString(NVS_KEY_URL, url);
-      prefs.end();
-    }
-    taskENTER_CRITICAL(&webhook_mux);
-    applyUrlLocked(url);
-    taskEXIT_CRITICAL(&webhook_mux);
-    const WebhookStats s = webhook_stats();
-    Serial.printf("WEBHOOK OK SET target=%s\n", s.masked_target);
     return true;
   }
 
   if (strcmp(line, "WEBHOOK CLEAR") == 0) {
-    Preferences prefs;
-    if (prefs.begin(NVS_NAMESPACE, false)) {
-      prefs.remove(NVS_KEY_URL);
-      prefs.end();
-    }
-    taskENTER_CRITICAL(&webhook_mux);
-    applyUrlLocked(WEBHOOK_URL);
-    taskEXIT_CRITICAL(&webhook_mux);
-    const WebhookStats s = webhook_stats();
-    Serial.printf("WEBHOOK OK CLEARED enabled=%s target=%s\n",
-                  s.enabled ? "yes" : "no", s.masked_target);
+    webhook_clear_url();
     return true;
   }
 
   if (strcmp(line, "WEBHOOK TEST") == 0) {
-    const WebhookStats s = webhook_stats();
-    if (!s.enabled) {
-      Serial.println("WEBHOOK ERR DISABLED");
-      return true;
-    }
-    const bool queued = webhook_emit(
-        "WEBHOOK_TEST",
-        mode,
-        running,
-        remaining_seconds,
-        stats_completed_focus_count());
-    if (queued) {
-      Serial.println("WEBHOOK QUEUED event=WEBHOOK_TEST");
+    if (!webhook_send_test()) {
+      const WebhookStats s = webhook_stats();
+      if (!s.enabled) {
+        Serial.println("WEBHOOK ERR DISABLED");
+      }
     }
     return true;
   }
