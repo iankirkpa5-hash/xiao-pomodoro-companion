@@ -394,6 +394,7 @@ const enc = new TextEncoder();
 let lanOnline = false;
 let currentHost = '';
 let liveActive = false;
+let liveObservedStreaming = false;
 let liveStartedAt = 0;
 let lastBlobUrl = null;
 let activeTab = 'events';
@@ -501,16 +502,18 @@ function applyStatusPayload(st, hostLabel, sourceMode){
   $('netCheckInfo').textContent = '外網: ' + (w.net_check_detail || (w.net_ok ? 'OK' : '未測試'));
 
   if (cam.streaming){
+    liveObservedStreaming = true;
     $('camPill').textContent = `LIVE ${cam.fps_x10 ? (cam.fps_x10 / 10).toFixed(1) : ''} FPS · ${cam.remaining_s || 0}s`;
     $('camPill').className = 'pill ok';
-  } else if (liveActive && (Date.now() - liveStartedAt > 4000)){
-    // Auto-reset UI after XIAO's 60s thermal cap finishes streaming.
+  } else if (liveActive && (liveObservedStreaming || (Date.now() - liveStartedAt > 62000))){
+    // Auto-reset UI only after XIAO actually finished streaming (never on stale pre-start poll).
     liveActive = false;
+    liveObservedStreaming = false;
     $('btnLive').textContent = '開始 Live';
     $('btnLive').className = 'compact blue';
     $('camPill').textContent = '已達 60s 保護';
     $('camPill').className = 'pill amber';
-    $('camMetaText').textContent = '60 秒溫控自動停止，可再次點擊「開始 Live」或「拍一張」';
+    $('camMetaText').textContent = '串流已結束，可再次點擊「開始 Live」或「拍一張」';
   } else if (!liveActive){
     $('camPill').textContent = lanOnline ? '鏡頭就緒' : '需 LAN 連線';
     $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
@@ -814,6 +817,7 @@ function startLive(){
   const sel = $('camSize').value;
   const streamSize = (sel === 'VGA') ? 'VGA' : 'QVGA';
   liveActive = true;
+  liveObservedStreaming = false;
   liveStartedAt = Date.now();
   $('btnLive').textContent = '停止 Live';
   $('btnLive').className = 'compact warn';
@@ -830,6 +834,7 @@ function startLive(){
 
 async function stopLive(){
   liveActive = false;
+  liveObservedStreaming = false;
   const img = $('camImg');
   img.removeAttribute('src');
   img.style.display = 'none';
@@ -918,28 +923,19 @@ async function takePhoto(){
     if (grabbed) return;
   }
 
-  // High-res SVGA/UXGA while Live is active: stop stream cleanly and wait thermal cooldown.
-  let waitedCooldown = false;
+  // High-res SVGA/UXGA while Live is active: stop stream cleanly so Gateway can capture cleanly.
   if (liveActive){
     $('btnSnap').disabled = true;
     $('camMetaText').textContent = `正在停止串流並切換至 ${size} 高畫質拍攝...`;
     await stopLive();
-    await new Promise(ok => setTimeout(ok, 1650));
-    waitedCooldown = true;
   }
 
   $('btnSnap').disabled = true;
   $('camPill').textContent = '拍攝中...';
   $('camPill').className = 'pill amber';
-  $('camMetaText').textContent = `正在擷取 ${size} JPEG...`;
+  $('camMetaText').textContent = `正在擷取 ${size} JPEG（若剛結束串流將自動等待冷卻）...`;
   try{
-    let res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
-    // Auto-retry once if XIAO is still finishing its 1.5s thermal cooldown (HTTP 429).
-    if (res.status === 429 && !waitedCooldown){
-      $('camMetaText').textContent = '鏡頭冷卻保護中（1.5 秒），自動重試拍攝...';
-      await new Promise(ok => setTimeout(ok, 1650));
-      res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
-    }
+    const res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
     if (!res.ok){
       let msg = 'HTTP ' + res.status;
       try{ const e = await res.json(); msg = e.reason || msg; }catch(_){}

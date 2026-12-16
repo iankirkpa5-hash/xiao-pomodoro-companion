@@ -130,6 +130,7 @@ class GatewayRuntime:
         self._poll_thread = None
         self._companion_lock = threading.Lock()
         self._stream_lock = threading.Lock()
+        self._stream_active = False
         self._last_stream_jpeg = None
         self._last_stream_size = ""
         self._last_stream_ts = 0.0
@@ -145,6 +146,14 @@ class GatewayRuntime:
     def get_companion_state(self):
         with self._companion_lock:
             return dict(self._companion_state)
+
+    def set_stream_active(self, active):
+        with self._stream_lock:
+            self._stream_active = bool(active)
+
+    def is_stream_active(self):
+        with self._stream_lock:
+            return self._stream_active
 
     def set_last_stream_jpeg(self, jpeg_bytes, size_label=""):
         with self._stream_lock:
@@ -509,17 +518,33 @@ def make_handler(runtime, quiet=False):
                 size = str(qs.get("size", ["QVGA"])[0]).upper()
                 if size not in ("QVGA", "VGA", "SVGA", "UXGA"):
                     size = "QVGA"
+                cam_headers = (
+                    "X-Camera-Width",
+                    "X-Camera-Height",
+                    "X-Camera-Capture-Ms",
+                    "X-Camera-Temp-C",
+                )
+                # If a live stream is currently active, stop it cleanly before taking a still snapshot.
+                if runtime.is_stream_active():
+                    runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
+                    time.sleep(1.65)
                 code, ctype, raw, hdrs = runtime.proxy_device_http(
                     "GET",
                     f"/api/camera/snapshot?size={size}",
                     timeout_s=10.0,
-                    extra_header_names=(
-                        "X-Camera-Width",
-                        "X-Camera-Height",
-                        "X-Camera-Capture-Ms",
-                        "X-Camera-Temp-C",
-                    ),
+                    extra_header_names=cam_headers,
                 )
+                # Self-heal 409 (stream still closing on XIAO) or 429 (1.5s thermal cooldown).
+                if code in (409, 429):
+                    if code == 409:
+                        runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
+                    time.sleep(1.7)
+                    code, ctype, raw, hdrs = runtime.proxy_device_http(
+                        "GET",
+                        f"/api/camera/snapshot?size={size}",
+                        timeout_s=10.0,
+                        extra_header_names=cam_headers,
+                    )
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
@@ -548,6 +573,7 @@ def make_handler(runtime, quiet=False):
                     self._send_json(502, {"ok": False, "reason": f"stream_error: {exc}"})
                     return
                 try:
+                    runtime.set_stream_active(True)
                     ctype = upstream.headers.get(
                         "Content-Type", "multipart/x-mixed-replace; boundary=xiaoframe"
                     )
@@ -577,6 +603,7 @@ def make_handler(runtime, quiet=False):
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     pass
                 finally:
+                    runtime.set_stream_active(False)
                     try:
                         upstream.close()
                     except Exception:
