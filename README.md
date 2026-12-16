@@ -14,6 +14,7 @@ The project prioritizes an offline-first, rock-solid embedded workflow: Platform
 * **Wi-Fi v2.1 Outbound Event Webhook**: Non-blocking FreeRTOS Core-0 background worker (`0 ms` main-loop enqueue) posting Pomodoro lifecycle events (`FOCUS_STARTED`, `FOCUS_PAUSED`, `FOCUS_COMPLETED`, `BREAK_STARTED`, `BREAK_PAUSED`, `BREAK_COMPLETED`, `DONE_CHANGED`, `STATS_CLEARED`) over HTTP/HTTPS with NVS URL storage, token masking, and a local Python receiver (`tools/webhook_receiver.py`). See [2026-12-11 Wi-Fi v2.1 record](docs/experiments/2026-12-11-wifi-v2.1-webhook.md).
 * **Wi-Fi v2.3 Unified LAN Dashboard & Limited Remote Control**: Built-in `WebServer` (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) serving an All-in-One mobile-friendly dark dashboard combining Pomodoro control, Wireless Camera (Live MJPEG + Photo/Save), and Wi-Fi & Antenna management (2.4 GHz scan, NVS credential switch, Internet check). Enforces a strict 11-command allowlist with local state-machine authority (`HTTP 409 device_busy`) and a 5-second circular `SHOW_MESSAGE` overlay. See [2026-12-11 Wi-Fi v2.3 record](docs/experiments/2026-12-11-wifi-v2.3-remote-control.md).
 * **BLE 5.0 Companion, Wi-Fi Provisioning & Coexistence**: Shares the 2.4 GHz U.FL antenna for zero-hotspot Bluetooth control (`XIAO-Pomodoro` GATT service with 1 Hz status notify, shared 11-command allowlist, and result notify), zero-reflash **BLE Wi-Fi provisioning** (2.4 GHz AP scan + NVS SSID/password persistence), an on-demand 3-second BLE scanner, a Round Display `Settings -> BLE` page, and a Web Bluetooth desktop/Android monitor (`tools/ble-monitor/`). See [2026-12-16 BLE 5.0 record](docs/experiments/2026-12-16-ble-5.0-companion.md) and [BLE Wi-Fi provisioning record](docs/experiments/2026-12-16-ble-wifi-provisioning.md).
+* **v3.0 Local Python Gateway, All-in-One Bento Control Room & Coding Companion**: Zero-dependency Python (`stdlib` + `sqlite3` WAL) local gateway (`gateway/server.py`) serving a unified desktop Control Room (`http://127.0.0.1:8800/`) that combines Pomodoro remote controls, proxy-free OV2640 Live MJPEG / UXGA photo capture, dual-channel LAN + Web Bluetooth Wi-Fi provisioning, Coding Companion status (`Thinking / Working / Done / Error / Idle`) pushed to the Round Display, 7-day SQLite focus history, and a CLI command wrapper (`gateway/companion_hook.py`). See [gateway/README.md](gateway/README.md) and [2026-12-16 v3.0 Gateway record](docs/experiments/2026-12-16-v3-local-gateway.md).
 
 The [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) connects this project with circuits, mathematics, sound data, embedded systems, FPGA, and AI. The [Engineering Roadmap](docs/roadmap.md) tracks completed layers and future product candidates.
 
@@ -113,6 +114,7 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 * **Outbound Webhooks (`v2.1`)**: Non-blocking FreeRTOS background worker sending structured JSON Pomodoro events over HTTP/HTTPS with NVS URL override, token masking, and a local Python receiver
 * **Unified LAN Dashboard & Remote Control (`v2.3`)**: Built-in All-in-One mobile Web UI (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) combining Pomodoro control, Wireless Camera (Live/Photo/Save), and Wi-Fi & Antenna setup (`POST /api/wifi/scan|connect|clear|netcheck`), strict 11-command allowlist, local state-machine guardrails, and 5-second Round Display `SHOW_MESSAGE` overlay
 * **BLE 5.0 Companion & Wi-Fi Provisioning (`XIAO-Pomodoro`)**: Zero-hotspot GATT peripheral (`Status` 1 Hz notify, shared 11-command `Command` write, `Result` notify, `Wi-Fi Provisioning` 2.4 GHz scan + NVS SSID/password write), 3-second BLE scanner, Round Display `Settings -> BLE` status page, and Web Bluetooth monitor (`tools/ble-monitor/`) coexisting with Wi-Fi on the same 2.4 GHz antenna
+* **v3.0 Local Gateway & Coding Companion (`gateway/`)**: Multi-threaded local Python gateway with SQLite WAL persistence (7-day focus stats, inbound webhooks, command audit logs), proxy-free LAN camera/Wi-Fi forwarding, All-in-One Bento Web Control Room (`http://127.0.0.1:8800/`), and `companion_hook.py` CLI to push AI/build states (`Thinking / Working / Done / Error`) to the Round Display
 
 ## Gallery
 
@@ -203,6 +205,15 @@ Wi-Fi is strictly optional: without local credentials, the device runs completel
    node tools/ble-monitor/serve.cjs
    ```
    Open `http://127.0.0.1:8767` in Chrome or Edge, click **Connect XIAO (BLE)**, and select `XIAO-Pomodoro`.
+6. **v3.0 Local Gateway & All-in-One Control Room (Recommended Desktop Hub)**:
+   ```powershell
+   & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" gateway/server.py --device-host 192.168.1.6 --port 8800
+   ```
+   Open `http://127.0.0.1:8800/` for the unified Bento Control Room (Pomodoro + Camera Live/Photo + LAN/BLE Wi-Fi Provisioning + Coding Companion + 7-day SQLite analytics). Push build/AI status from any terminal via:
+   ```powershell
+   python gateway/companion_hook.py status thinking "Reviewing API"
+   python gateway/companion_hook.py run --label "UnitTests" -- python -m unittest discover -s tools/tests
+   ```
 
 ## Settings & Persistence
 
@@ -228,7 +239,7 @@ From the project root (`platformio.ini` defaults to `COM11` on Windows):
 # Serial monitor
 & "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" device monitor
 
-# Host Python regression tests (58 tests)
+# Host Python regression tests (69 tests)
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m unittest discover -s tools/tests -p "test_*.py"
 ```
 
@@ -255,6 +266,14 @@ src/
 +-- stats.h/.cpp                 # completed Focus counter
 +-- version.h                    # app version string
 +-- driver.h                     # display driver reference/config
+
+gateway/
++-- server.py                    # v3.0 local HTTP gateway, poller, webhook receiver & LAN proxy
++-- db.py                        # SQLite WAL persistence (devices, events, commands, 7-day focus stats)
++-- device_client.py             # proxy-free LAN client, 11-command allowlist & companion formatter
++-- companion_hook.py            # CLI & shell command wrapper pushing Working/Done/Error to XIAO
++-- static/index.html            # All-in-One Bento Control Room (Pomodoro, Camera, Wi-Fi/BLE, SQLite)
++-- README.md                    # gateway architecture, REST API & hook usage guide
 
 tools/
 +-- wifi_diag.py                 # USB serial CLI for Wi-Fi, BLE, scan, NTP, netcheck, webhook, remote
@@ -297,8 +316,9 @@ Historical notes:
 
 ## Next Steps
 
-* Use [Release Checklist](docs/release-checklist.md) before cutting the next release tag (e.g., `v2.0` / `v2.3`)
+* Use [Release Checklist](docs/release-checklist.md) before cutting the next release tag (e.g., `v3.0`)
 * `v2.2`: Optional MQTT state/event publishing for Home Assistant / multi-device integration
-* `v3.x`: Local Python FastAPI gateway, SQLite event history, and desktop/coding companion hooks
+* `v4.0 / v4.1`: Natural-language AI Command Adapter & Browser Voice Control / TTS feedback via the v3.0 Gateway
+* `v4.3+`: Dedicated Round Display Coding Companion UI screen & live agent hooks (Claude Code / Codex / shell)
 * Hardware candidates: `v1.8-hardware-feedback` (buzzer/vibration), LiPo battery management, and 3D-printed desk stand/enclosure
 * Use the [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) for parallel audio DSP, TinyML, circuits, and FPGA experiments
