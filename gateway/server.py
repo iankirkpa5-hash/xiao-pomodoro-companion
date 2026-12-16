@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""XIAO Pomodoro v3.0 Local Gateway server (SQLite + REST API + Dashboard)."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+# Support running as `python gateway/server.py` or `python -m gateway.server`.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from gateway.db import GatewayDB, utc_now_iso
+from gateway.device_client import (
+    XiaoDeviceClient,
+    format_companion_message,
+    validate_command,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_BODY_BYTES = 16384
+
+
+class GatewayRuntime:
+    def __init__(self, db, client=None, default_device_id="xiao-pomodoro", default_host=None, poll_interval_s=5.0):
+        self.db = db
+        self.client = client or XiaoDeviceClient()
+        self.default_device_id = default_device_id
+        self.poll_interval_s = poll_interval_s
+        self._stop_event = threading.Event()
+        self._poll_thread = None
+        self._companion_lock = threading.Lock()
+        self._companion_state = {
+            "state": "idle",
+            "task": "",
+            "message": "Ready",
+            "updated_utc": utc_now_iso(),
+        }
+        if default_host:
+            self.db.upsert_device(default_device_id, default_host, online=False)
+
+    def get_companion_state(self):
+        with self._companion_lock:
+            return dict(self._companion_state)
+
+    def poll_all_devices(self):
+        results = []
+        for dev in self.db.list_devices():
+            ok, status_obj, _ = self.client.fetch_status(dev["host"])
+            self.db.upsert_device(dev["device_id"], dev["host"], online=ok, status_obj=status_obj)
+            results.append({"device_id": dev["device_id"], "host": dev["host"], "online": ok})
+        return results
+
+    def start_poller(self):
+        if self._poll_thread is not None or self.poll_interval_s <= 0:
+            return
+
+        def _loop():
+            while not self._stop_event.is_set():
+                try:
+                    self.poll_all_devices()
+                except Exception:
+                    pass
+                self._stop_event.wait(self.poll_interval_s)
+
+        self._poll_thread = threading.Thread(target=_loop, name="xiao-poller", daemon=True)
+        self._poll_thread.start()
+
+    def stop_poller(self):
+        self._stop_event.set()
+        if self._poll_thread is not None:
+            self._poll_thread.join(timeout=2.0)
+            self._poll_thread = None
+
+    def dispatch_command(self, device_id, action, text="", source="gateway"):
+        dev = self.db.get_device(device_id)
+        if dev is None:
+            return 404, {"ok": False, "applied": False, "reason": "device_not_found"}
+
+        valid, err_reason, clean_text = validate_command(action, text)
+        if not valid:
+            self.db.record_command(device_id, str(action), str(text or ""), False, False, 400, err_reason, source)
+            return 400, {"ok": False, "applied": False, "reason": err_reason}
+
+        res = self.client.send_command(dev["host"], action, clean_text)
+        self.db.record_command(
+            device_id,
+            action,
+            clean_text,
+            res["ok"],
+            res["applied"],
+            res["http_status"],
+            res["reason"],
+            source,
+        )
+        # Refresh device status right after a successful command.
+        if res["ok"]:
+            ok, status_obj, _ = self.client.fetch_status(dev["host"])
+            if ok:
+                self.db.upsert_device(device_id, dev["host"], online=True, status_obj=status_obj)
+        return res["http_status"], res
+
+    def update_companion(self, state, task="", device_id=None, push=True, source="companion"):
+        msg = format_companion_message(state, task)
+        if msg is None:
+            return 400, {"ok": False, "reason": "invalid_companion_state"}
+
+        key = str(state).strip().lower()
+        target_id = device_id or self.default_device_id
+        with self._companion_lock:
+            self._companion_state = {
+                "state": key,
+                "task": str(task or "").strip()[:64],
+                "message": msg,
+                "updated_utc": utc_now_iso(),
+            }
+            snapshot = dict(self._companion_state)
+
+        self.db.record_event(
+            {
+                "device": target_id,
+                "event": f"COMPANION_{key.upper()}",
+                "mode": "Companion",
+                "task": snapshot["task"],
+                "message": msg,
+            },
+            source=source,
+        )
+
+        push_result = None
+        if push and self.db.get_device(target_id) is not None:
+            _, push_result = self.dispatch_command(target_id, "SHOW_MESSAGE", msg, source=source)
+
+        return 200, {"ok": True, "companion": snapshot, "push": push_result}
+
+
+def make_handler(runtime, quiet=False):
+    class GatewayHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            if not quiet:
+                super().log_message(fmt, *args)
+
+        def _send_json(self, code, obj):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None, "invalid_content_length"
+            if length <= 0 or length > MAX_BODY_BYTES:
+                return None, "invalid_body_size"
+            raw = self.rfile.read(length)
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return None, "invalid_json"
+            if not isinstance(obj, dict):
+                return None, "json_object_required"
+            return obj, None
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.end_headers()
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                index_file = STATIC_DIR / "index.html"
+                if not index_file.exists():
+                    self._send_json(404, {"ok": False, "reason": "dashboard_missing"})
+                    return
+                body = index_file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if path == "/api/health":
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "db": str(runtime.db.db_path),
+                        "devices": len(runtime.db.list_devices()),
+                    },
+                )
+                return
+
+            if path == "/api/overview":
+                days = int(qs.get("days", ["7"])[0])
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "devices": runtime.db.list_devices(),
+                        "daily_stats": runtime.db.daily_focus_summary(days=days),
+                        "recent_events": runtime.db.recent_events(limit=30),
+                        "recent_commands": runtime.db.recent_commands(limit=20),
+                        "companion": runtime.get_companion_state(),
+                    },
+                )
+                return
+
+            if path == "/api/stats/daily":
+                days = int(qs.get("days", ["7"])[0])
+                self._send_json(200, {"ok": True, "daily_stats": runtime.db.daily_focus_summary(days=days)})
+                return
+
+            if path == "/api/events":
+                limit = int(qs.get("limit", ["40"])[0])
+                self._send_json(200, {"ok": True, "events": runtime.db.recent_events(limit=limit)})
+                return
+
+            self._send_json(404, {"ok": False, "reason": "not_found"})
+
+        def do_POST(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            if path == "/api/poll":
+                res = runtime.poll_all_devices()
+                self._send_json(200, {"ok": True, "results": res})
+                return
+
+            body, err = self._read_json_body()
+            if err is not None:
+                self._send_json(400, {"ok": False, "reason": err})
+                return
+
+            if path == "/api/events":
+                if not isinstance(body.get("event"), str) or not body["event"].strip():
+                    self._send_json(400, {"ok": False, "reason": "missing_event"})
+                    return
+                saved = runtime.db.record_event(body, source="webhook")
+                if not quiet:
+                    print(
+                        f"[EVENT] {saved['event']} device={saved['device_id']} "
+                        f"mode={body.get('mode')} done={body.get('done')}",
+                        flush=True,
+                    )
+                self._send_json(200, {"ok": True, "id": saved["id"], "event": saved["event"]})
+                return
+
+            if path == "/api/devices/register":
+                device_id = str(body.get("device_id") or runtime.default_device_id).strip()
+                host = str(body.get("host") or "").strip()
+                if not device_id or not host:
+                    self._send_json(400, {"ok": False, "reason": "missing_host"})
+                    return
+                ok, status_obj, _ = runtime.client.fetch_status(host)
+                runtime.db.upsert_device(device_id, host, online=ok, status_obj=status_obj)
+                self._send_json(200, {"ok": True, "device_id": device_id, "host": host, "online": ok})
+                return
+
+            if path == "/api/command":
+                device_id = str(body.get("device_id") or runtime.default_device_id).strip()
+                action = body.get("action")
+                text = body.get("text", "")
+                source = str(body.get("source") or "dashboard")
+                code, res = runtime.dispatch_command(device_id, action, text, source=source)
+                self._send_json(code, res)
+                return
+
+            if path == "/api/companion/state":
+                state = body.get("state")
+                task = body.get("task", "")
+                device_id = body.get("device_id") or runtime.default_device_id
+                push = bool(body.get("push", True))
+                source = str(body.get("source") or "companion")
+                code, res = runtime.update_companion(
+                    state, task=task, device_id=device_id, push=push, source=source
+                )
+                self._send_json(code, res)
+                return
+
+            self._send_json(404, {"ok": False, "reason": "not_found"})
+
+    return GatewayHandler
+
+
+def create_gateway_server(
+    host="0.0.0.0",
+    port=8800,
+    db_path="test-runs/gateway.db",
+    device_host=None,
+    device_id="xiao-pomodoro",
+    poll_interval_s=5.0,
+    client=None,
+    quiet=False,
+):
+    db = GatewayDB(db_path)
+    runtime = GatewayRuntime(
+        db=db,
+        client=client,
+        default_device_id=device_id,
+        default_host=device_host,
+        poll_interval_s=poll_interval_s,
+    )
+    server = ThreadingHTTPServer((host, port), make_handler(runtime, quiet=quiet))
+    return server, runtime
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="XIAO Pomodoro v3.0 Local Gateway")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8800, help="Port (default: 8800)")
+    parser.add_argument("--db", default="test-runs/gateway.db", help="SQLite DB path")
+    parser.add_argument("--device-host", default="192.168.1.6", help="XIAO LAN IP or mDNS host")
+    parser.add_argument("--poll", type=float, default=5.0, help="Device poll interval seconds (0=off)")
+    args = parser.parse_args(argv)
+
+    server, runtime = create_gateway_server(
+        host=args.host,
+        port=args.port,
+        db_path=args.db,
+        device_host=args.device_host,
+        poll_interval_s=args.poll,
+        quiet=False,
+    )
+    runtime.start_poller()
+    print(
+        f"XIAO v3.0 Gateway listening at http://127.0.0.1:{args.port}/ "
+        f"(device={args.device_host}, db={args.db})",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping gateway...")
+    finally:
+        runtime.stop_poller()
+        server.server_close()
+        runtime.db.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

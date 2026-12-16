@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XIAO v3.0 Local Gateway & Coding Companion</title>
+<style>
+:root{--bg:#060d18;--card:#0f1b2d;--panel:#0a1322;--border:#203550;--ink:#eef5fb;--muted:#8faac6;--teal:#2696b2;--blue:#52a8f8;--green:#4aac68;--amber:#f4b654;--red:#e55b52}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);padding:20px}
+.shell{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+.brand{font-size:20px;font-weight:800;letter-spacing:.3px}
+.brand small{display:block;font-size:12px;color:var(--muted);font-weight:500;margin-top:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.title{font-size:15px;font-weight:700}
+.pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#192c46;color:var(--muted)}
+.pill.ok{background:rgba(74,172,104,.18);color:#7ae29b}
+.pill.blue{background:rgba(82,168,248,.18);color:#8ac7ff}
+.pill.amber{background:rgba(244,182,84,.18);color:#ffd285}
+.pill.red{background:rgba(229,91,82,.18);color:#ff9e98}
+.clock{text-align:center;padding:6px 0}
+.mode{font-size:13px;color:var(--amber);text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
+.time{font-size:52px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0}
+.stats-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.stat{background:var(--panel);border:1px solid #1b2d45;border-radius:10px;padding:8px;text-align:center}
+.stat span{font-size:11px;color:var(--muted)}
+.stat b{display:block;font-size:14px;margin-top:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{flex:1;min-width:78px;border:1px solid var(--border);background:#16263d;color:var(--ink);padding:9px 12px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer}
+button:hover{border-color:var(--blue)}
+button.primary{background:var(--teal);border-color:var(--teal);color:#05131c}
+button.blue{background:var(--blue);border-color:var(--blue);color:#041221}
+button.green{background:var(--green);border-color:var(--green);color:#04190c}
+button.amber{background:var(--amber);border-color:var(--amber);color:#1f1302}
+button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
+input[type=text]{flex:2;min-width:140px;background:var(--panel);border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:9px 12px;font-size:13px}
+.chart{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;align-items:end;height:140px;padding:12px 6px 4px;background:var(--panel);border:1px solid #1b2d45;border-radius:12px}
+.bar-col{display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end}
+.bar-val{font-size:11px;color:var(--ink);font-variant-numeric:tabular-nums}
+.bar{width:100%;max-width:34px;border-radius:6px 6px 2px 2px;background:linear-gradient(180deg,var(--teal),#185a73);min-height:4px;transition:height .25s}
+.bar-lbl{font-size:11px;color:var(--muted)}
+.table-wrap{max-height:240px;overflow:auto;background:var(--panel);border:1px solid #1b2d45;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:8px 10px;border-bottom:1px solid #16263b;text-align:left;white-space:nowrap}
+th{color:var(--muted);position:sticky;top:0;background:#0d1829}
+.muted{color:var(--muted);font-size:12px}
+.toast{font-size:12px;color:var(--muted);text-align:center}
+a.link{color:#7ae29b;text-decoration:none;font-size:12px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="header">
+    <div class="brand">
+      XIAO Pomodoro · v3.0 Local Gateway
+      <small>SQLite Focus Analytics · Device Registry · Coding Companion Hook</small>
+    </div>
+    <div class="row" style="flex:0 0 auto">
+      <input id="hostInput" type="text" style="min-width:150px" placeholder="192.168.1.6">
+      <button style="flex:0 0 auto" onclick="registerDevice()">Bind XIAO IP</button>
+      <button style="flex:0 0 auto" onclick="refreshNow()">Poll Now</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="top">
+        <div class="title">Live Terminal Status</div>
+        <div id="devPill" class="pill">Checking...</div>
+      </div>
+      <div class="clock">
+        <div id="mode" class="mode">--</div>
+        <div id="timer" class="time">--:--</div>
+        <div id="subLine" class="muted">Host: --</div>
+      </div>
+      <div class="stats-row">
+        <div class="stat"><span>Done</span><b id="done">-</b></div>
+        <div class="stat"><span>Mic</span><b id="mic">-</b></div>
+        <div class="stat"><span>RSSI</span><b id="rssi">-</b></div>
+        <div class="stat"><span>Bright</span><b id="bright">-</b></div>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="sendCmd('START')">Start</button>
+        <button onclick="sendCmd('PAUSE')">Pause</button>
+        <button class="warn" onclick="sendCmd('RESET')">Reset</button>
+      </div>
+      <div class="row">
+        <button onclick="sendCmd('SET_FOCUS_25')">25m</button>
+        <button onclick="sendCmd('SET_FOCUS_45')">45m</button>
+        <button onclick="sendCmd('SET_FOCUS_50')">50m</button>
+        <button onclick="sendCmd('SET_BRIGHTNESS_30')">30%</button>
+        <button onclick="sendCmd('SET_BRIGHTNESS_60')">60%</button>
+        <button onclick="sendCmd('SET_BRIGHTNESS_100')">100%</button>
+      </div>
+      <div class="top">
+        <span id="ntpLine" class="muted">NTP: --</span>
+        <a id="deviceUiLink" class="link" href="#" target="_blank" style="display:none">Open XIAO Camera / Device UI →</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="top">
+        <div class="title">Coding Companion Mode (v4.3)</div>
+        <div id="compPill" class="pill">idle</div>
+      </div>
+      <div class="muted">一鍵把目前開發／AI 狀態推播到 XIAO 圓屏，同時寫入 SQLite 紀錄。</div>
+      <div class="row">
+        <input id="taskInput" type="text" maxlength="24" placeholder="Task label, e.g. Build v3 / Fix bug">
+      </div>
+      <div class="row">
+        <button class="blue" onclick="setCompanion('thinking')">Thinking</button>
+        <button class="amber" onclick="setCompanion('working')">Working</button>
+        <button class="green" onclick="setCompanion('done')">Done</button>
+        <button class="warn" onclick="setCompanion('error')">Error</button>
+      </div>
+      <div class="top" style="margin-top:4px">
+        <div class="title">Custom Round Display Banner</div>
+      </div>
+      <div class="row">
+        <input id="msgInput" type="text" maxlength="32" placeholder="Take a short break">
+        <button class="primary" style="flex:0 0 auto" onclick="sendMsg()">Show</button>
+      </div>
+      <div class="muted" id="compMeta">Last push: Ready</div>
+    </div>
+
+    <div class="card">
+      <div class="top">
+        <div class="title">7-Day Focus History (SQLite)</div>
+        <div id="weekTotal" class="pill ok">0 sessions</div>
+      </div>
+      <div id="chart" class="chart"></div>
+      <div class="muted">自動彙整來自 XIAO Webhook 的 <code>FOCUS_COMPLETED</code> 次數與每日活動量。</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="top">
+        <div class="title">Recent Events (SQLite)</div>
+        <div id="evCount" class="pill">0</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Event</th><th>Mode</th><th>Done</th><th>Source</th></tr></thead>
+          <tbody id="evBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="top">
+        <div class="title">Command Audit Log (SQLite)</div>
+        <div id="cmdCount" class="pill">0</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Action</th><th>Text</th><th>Result</th><th>Source</th></tr></thead>
+          <tbody id="cmdBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Gateway ready</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+function fmt(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
+function shortTs(iso){return iso?iso.slice(11,19):'--';}
+
+function renderChart(days){
+  const box=$('chart');
+  box.innerHTML='';
+  let total=0;
+  let maxVal=1;
+  days.forEach(d=>{
+    const v=Math.max(d.focus_completed,d.max_done);
+    total+=d.focus_completed;
+    if(v>maxVal)maxVal=v;
+  });
+  $('weekTotal').textContent=total+' completed (7d)';
+  days.forEach(d=>{
+    const v=Math.max(d.focus_completed,d.max_done);
+    const pct=Math.max(6,Math.round((v/maxVal)*100));
+    const col=document.createElement('div');
+    col.className='bar-col';
+    col.title=d.date+': completed='+d.focus_completed+', max_done='+d.max_done+', events='+d.total_events;
+    col.innerHTML=`<div class="bar-val">${v}</div><div class="bar" style="height:${pct}%"></div><div class="bar-lbl">${d.date.slice(5)}</div>`;
+    box.appendChild(col);
+  });
+}
+
+async function loadOverview(){
+  try{
+    const res=await fetch('/api/overview',{cache:'no-store'});
+    const d=await res.json();
+    const dev=d.devices&&d.devices[0];
+    if(dev){
+      if(!$('hostInput').value)$('hostInput').value=dev.host;
+      $('devPill').textContent=dev.online?'ONLINE':'OFFLINE';
+      $('devPill').className='pill '+(dev.online?'ok':'red');
+      const link=$('deviceUiLink');
+      link.href='http://'+dev.host+'/';
+      link.style.display='inline';
+      const st=dev.status;
+      if(st){
+        $('mode').textContent=st.mode+' · '+(st.running?'RUN':'PAUSE');
+        $('timer').textContent=fmt(st.remaining||0);
+        $('subLine').textContent='Host: '+dev.host+' · Screen: '+st.ui_screen;
+        $('done').textContent=st.done;
+        $('mic').textContent=st.mic;
+        $('rssi').textContent=(st.wifi?st.wifi.rssi:'--')+' dBm';
+        $('bright').textContent=st.brightness+'%';
+        $('ntpLine').textContent='NTP: '+(st.wifi&&st.wifi.ntp_synced?st.wifi.time:'--');
+      }
+    }
+
+    if(d.companion){
+      $('compPill').textContent=d.companion.state;
+      const cls={thinking:'blue',working:'amber',done:'ok',error:'red'}[d.companion.state]||'';
+      $('compPill').className='pill '+cls;
+      $('compMeta').textContent='Last banner: "'+d.companion.message+'" at '+shortTs(d.companion.updated_utc)+' UTC';
+    }
+
+    renderChart(d.daily_stats||[]);
+
+    const evs=d.recent_events||[];
+    $('evCount').textContent=evs.length;
+    $('evBody').innerHTML=evs.map(e=>`<tr><td>${shortTs(e.received_utc)}</td><td><b>${e.event}</b></td><td>${e.mode||'-'}</td><td>${e.done??'-'}</td><td>${e.source}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No events recorded yet</td></tr>';
+
+    const cmds=d.recent_commands||[];
+    $('cmdCount').textContent=cmds.length;
+    $('cmdBody').innerHTML=cmds.map(c=>`<tr><td>${shortTs(c.created_utc)}</td><td><b>${c.action}</b></td><td>${c.text||'-'}</td><td>${c.ok?'OK':'ERR'} (${c.reason})</td><td>${c.source}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No commands sent yet</td></tr>';
+  }catch(e){
+    $('toast').textContent='Gateway refresh error';
+  }
+}
+
+async function sendCmd(action,text){
+  $('toast').textContent='Dispatching '+action+'...';
+  const res=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,text:text||'',source:'gateway-ui'})});
+  const d=await res.json();
+  $('toast').textContent=action+': '+(d.ok?(d.applied?'applied':d.reason):('rejected ('+d.reason+')'));
+  loadOverview();
+}
+
+function sendMsg(){
+  const t=$('msgInput').value.trim();
+  if(!t){$('toast').textContent='Enter message text first';return;}
+  sendCmd('SHOW_MESSAGE',t);
+}
+
+async function setCompanion(state){
+  const task=$('taskInput').value.trim();
+  $('toast').textContent='Pushing companion state: '+state+'...';
+  const res=await fetch('/api/companion/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state,task,push:true,source:'gateway-ui'})});
+  const d=await res.json();
+  $('toast').textContent=d.ok?('Pushed "'+d.companion.message+'" to XIAO'):('Error: '+d.reason);
+  loadOverview();
+}
+
+async function registerDevice(){
+  const host=$('hostInput').value.trim();
+  if(!host)return;
+  $('toast').textContent='Binding '+host+'...';
+  const res=await fetch('/api/devices/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})});
+  const d=await res.json();
+  $('toast').textContent='Bound '+host+' ('+(d.online?'online':'offline')+')';
+  loadOverview();
+}
+
+async function refreshNow(){
+  await fetch('/api/poll',{method:'POST'});
+  loadOverview();
+}
+
+loadOverview();
+setInterval(loadOverview,2000);
+</script>
+</body>
+</html>
