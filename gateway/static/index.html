@@ -85,6 +85,7 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 /* Column 2: Camera Viewfinder */
 .cam-stage{flex:1;min-height:230px;background:#050b14;border:1px solid #182b44;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
 .cam-stage img{display:none;width:100%;height:100%;max-height:310px;object-fit:contain;background:#000}
+.cam-stage.flash{box-shadow:inset 0 0 0 3px #fff;transition:box-shadow .12s}
 .cam-placeholder{padding:18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6}
 .cam-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--muted);background:var(--panel);border:1px solid #182b44;border-radius:9px;padding:7px 10px}
 
@@ -367,6 +368,7 @@ const enc = new TextEncoder();
 let lanOnline = false;
 let currentHost = '';
 let liveActive = false;
+let liveStartedAt = 0;
 let lastBlobUrl = null;
 let activeTab = 'events';
 let ttsEnabled = true;
@@ -473,8 +475,16 @@ function applyStatusPayload(st, hostLabel, sourceMode){
   $('netCheckInfo').textContent = '外網: ' + (w.net_check_detail || (w.net_ok ? 'OK' : '未測試'));
 
   if (cam.streaming){
-    $('camPill').textContent = `LIVE ${cam.stream_fps || ''} FPS · ${cam.stream_remaining_s || 0}s`;
+    $('camPill').textContent = `LIVE ${cam.fps_x10 ? (cam.fps_x10 / 10).toFixed(1) : ''} FPS · ${cam.remaining_s || 0}s`;
     $('camPill').className = 'pill ok';
+  } else if (liveActive && (Date.now() - liveStartedAt > 4000)){
+    // Auto-reset UI after XIAO's 60s thermal cap finishes streaming.
+    liveActive = false;
+    $('btnLive').textContent = '開始 Live';
+    $('btnLive').className = 'compact blue';
+    $('camPill').textContent = '已達 60s 保護';
+    $('camPill').className = 'pill amber';
+    $('camMetaText').textContent = '60 秒溫控自動停止，可再次點擊「開始 Live」或「拍一張」';
   } else if (!liveActive){
     $('camPill').textContent = lanOnline ? '鏡頭就緒' : '需 LAN 連線';
     $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
@@ -778,18 +788,18 @@ function startLive(){
   const sel = $('camSize').value;
   const streamSize = (sel === 'VGA') ? 'VGA' : 'QVGA';
   liveActive = true;
+  liveStartedAt = Date.now();
   $('btnLive').textContent = '停止 Live';
   $('btnLive').className = 'compact warn';
-  $('btnSnap').disabled = true;
-  $('btnSave').disabled = true;
+  $('btnSnap').disabled = false;
   $('camPill').textContent = 'LIVE 啟動中...';
   $('camPill').className = 'pill blue';
   $('camPlaceholder').style.display = 'none';
   const img = $('camImg');
   img.style.display = 'block';
   img.src = `/api/camera/stream?size=${streamSize}&t=${Date.now()}`;
-  $('camMetaText').textContent = `即時串流 ${streamSize}（經本地 Gateway 免代理轉發 · 60 秒自動停止）`;
-  setToast('已啟動 OV2640 即時串流 (' + streamSize + ')');
+  $('camMetaText').textContent = `即時串流 ${streamSize} · 可直接按「拍一張」即時抓拍（選 SVGA/UXGA 會自動切高清拍攝）`;
+  setToast('已啟動 OV2640 即時串流 (' + streamSize + ')，串流中也可直接拍一張');
 }
 
 async function stopLive(){
@@ -808,16 +818,67 @@ async function stopLive(){
   setToast('已停止即時串流');
 }
 
+function flashShutter(){
+  const stage = document.querySelector('.cam-stage');
+  if (!stage) return;
+  stage.classList.add('flash');
+  setTimeout(() => stage.classList.remove('flash'), 160);
+}
+
+async function captureCurrentLiveFrame(){
+  const img = $('camImg');
+  if (!img || !img.naturalWidth || !img.naturalHeight){
+    return false;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  if (!blob) return false;
+  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+  lastBlobUrl = URL.createObjectURL(blob);
+  $('btnSave').disabled = false;
+  flashShutter();
+  const kb = (blob.size / 1024).toFixed(1);
+  $('camMetaText').textContent = `即時抓拍成功 ${canvas.width}×${canvas.height} · ${kb} KB（串流繼續中，按「下載」儲存照片）`;
+  setToast(`已從即時畫面抓拍 ${canvas.width}×${canvas.height} (${kb} KB)`);
+  return true;
+}
+
 async function takePhoto(){
   if (!lanOnline){ setToast('拍照需要 XIAO 連上 LAN Wi-Fi'); return; }
-  if (liveActive){ await stopLive(); }
   const size = $('camSize').value;
+
+  // During Live stream: QVGA/VGA grabs the current live frame instantly (0 ms, stream stays live!).
+  if (liveActive && (size === 'QVGA' || size === 'VGA')){
+    const grabbed = await captureCurrentLiveFrame();
+    if (grabbed) return;
+  }
+
+  // High-res SVGA/UXGA while Live is active: stop stream cleanly and wait thermal cooldown.
+  let waitedCooldown = false;
+  if (liveActive){
+    $('btnSnap').disabled = true;
+    $('camMetaText').textContent = `正在停止串流並切換至 ${size} 高畫質拍攝...`;
+    await stopLive();
+    await new Promise(ok => setTimeout(ok, 1650));
+    waitedCooldown = true;
+  }
+
   $('btnSnap').disabled = true;
   $('camPill').textContent = '拍攝中...';
   $('camPill').className = 'pill amber';
   $('camMetaText').textContent = `正在擷取 ${size} JPEG...`;
   try{
-    const res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
+    let res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
+    // Auto-retry once if XIAO is still finishing its 1.5s thermal cooldown (HTTP 429).
+    if (res.status === 429 && !waitedCooldown){
+      $('camMetaText').textContent = '鏡頭冷卻保護中（1.5 秒），自動重試拍攝...';
+      await new Promise(ok => setTimeout(ok, 1650));
+      res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
+    }
     if (!res.ok){
       let msg = 'HTTP ' + res.status;
       try{ const e = await res.json(); msg = e.reason || msg; }catch(_){}
@@ -834,6 +895,7 @@ async function takePhoto(){
     const img = $('camImg');
     img.src = lastBlobUrl;
     img.style.display = 'block';
+    flashShutter();
     const w = res.headers.get('X-Camera-Width') || '?';
     const h = res.headers.get('X-Camera-Height') || '?';
     const ms = res.headers.get('X-Camera-Capture-Ms') || '?';

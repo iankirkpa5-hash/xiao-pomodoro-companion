@@ -527,7 +527,7 @@ def make_handler(runtime, quiet=False):
                     self.send_header("Connection", "close")
                     self.end_headers()
                     while True:
-                        chunk = upstream.read(4096)
+                        chunk = upstream.read1(4096) if hasattr(upstream, "read1") else upstream.read(2048)
                         if not chunk:
                             break
                         self.wfile.write(chunk)
