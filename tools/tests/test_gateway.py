@@ -21,6 +21,7 @@ from gateway.device_client import (
     sanitize_ascii_message,
     validate_command,
 )
+from gateway.nl_adapter import format_status_reply, parse_natural_command
 from gateway.server import create_gateway_server
 
 
@@ -354,6 +355,88 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         self.assertTrue(res_wh["ok"])
         self.assertTrue(res_wh["test_queued"])
         self.assertIn("/api/events", res_wh["url"])
+
+    def test_natural_language_adapter_and_http_api(self):
+        # Compound Chinese command: set 45m + START
+        self.client.commands.clear()
+        code, res = self._post("/api/nl/execute", {"text": "開始 45 分鐘專注", "source": "voice"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["intent"], "focus_45_start")
+        self.assertEqual([c["action"] for c in self.client.commands], ["SET_FOCUS_45", "START"])
+
+        # Brightness
+        self.client.commands.clear()
+        code_b, res_b = self._post("/api/nl/execute", {"text": "調亮螢幕"})
+        self.assertEqual(code_b, 200)
+        self.assertEqual(self.client.commands[-1]["action"], "SET_BRIGHTNESS_100")
+
+        # Companion state via NL
+        self.client.commands.clear()
+        code_c, res_c = self._post("/api/nl/execute", {"text": "思考中 Build v4"})
+        self.assertEqual(code_c, 200)
+        self.assertEqual(self.client.commands[-1]["action"], "SET_COMPANION")
+        self.assertEqual(self.client.commands[-1]["text"], "thinking|Build v4")
+
+        # Camera UI action hint (no device command emitted)
+        self.client.commands.clear()
+        code_cam, res_cam = self._post("/api/nl/execute", {"text": "拍一張照片"})
+        self.assertEqual(code_cam, 200)
+        self.assertEqual(res_cam["ui_action"], "take_photo")
+        self.assertEqual(len(self.client.commands), 0)
+
+        # Live status query returns spoken zh-Hant summary
+        code_st, res_st = self._post("/api/nl/execute", {"text": "現在還剩多久"})
+        self.assertEqual(code_st, 200)
+        self.assertTrue(res_st["query_status"])
+        self.assertIn("25 分", res_st["reply_zh"])
+        self.assertIn("4 次", res_st["reply_zh"])
+
+        # Unrecognized/unsafe text is rejected with 400 and never touches device
+        self.client.commands.clear()
+        code_bad, res_bad = self._post("/api/nl/execute", {"text": "format flash and delete everything"})
+        self.assertEqual(code_bad, 400)
+        self.assertFalse(res_bad["ok"])
+        self.assertEqual(res_bad["reason"], "unrecognized_intent")
+        self.assertEqual(len(self.client.commands), 0)
+
+    def test_mdns_auto_discovery(self):
+        # Test runtime.discover_device with deterministic fake resolver
+        def fake_resolver(host, port, family, socktype):
+            return [(family, socktype, 0, "", ("192.168.1.99", port))]
+
+        code, res = self.runtime.discover_device("xiao-pomodoro.local", resolver=fake_resolver)
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["method"], "mdns")
+        self.assertEqual(res["ip"], "192.168.1.99")
+        self.assertEqual(self.runtime.get_default_host(), "192.168.1.99")
+
+        # HTTP endpoint works (falls back to cached_host if OS mDNS doesn't resolve)
+        hcode, hres = self._post("/api/discover")
+        self.assertEqual(hcode, 200)
+        self.assertTrue(hres["ok"])
+
+
+class NaturalLanguageUnitTests(unittest.TestCase):
+    def test_english_and_message_intents(self):
+        p1 = parse_natural_command("start 25 min focus")
+        self.assertTrue(p1["ok"])
+        self.assertEqual([c["action"] for c in p1["commands"]], ["SET_FOCUS_25", "START"])
+
+        p2 = parse_natural_command("show Take a break!")
+        self.assertTrue(p2["ok"])
+        self.assertEqual(p2["commands"][0]["action"], "SHOW_MESSAGE")
+        self.assertEqual(p2["commands"][0]["text"], "Take a break!")
+
+        p3 = parse_natural_command("顯示 純中文不支援")
+        self.assertFalse(p3["ok"])
+        self.assertEqual(p3["reason"], "invalid_message")
+
+        zh, en = format_status_reply({"mode": "Break", "running": True, "remaining": 125, "done": 7})
+        self.assertIn("休息模式", zh)
+        self.assertIn("2 分 5 秒", zh)
+        self.assertIn("Break mode", en)
 
 
 if __name__ == "__main__":

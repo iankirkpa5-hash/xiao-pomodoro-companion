@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import socket
+import struct
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from gateway.device_client import (
     format_companion_payload,
     validate_command,
 )
+from gateway.nl_adapter import format_status_reply, parse_natural_command
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 16384
@@ -39,6 +41,74 @@ def detect_local_lan_ip(target_host="192.168.1.1"):
     finally:
         sock.close()
     return "127.0.0.1"
+
+
+def query_mdns_ipv4(hostname="xiao-pomodoro.local", timeout_s=1.5):
+    """Send a bounded RFC 6762 mDNS A-record multicast query directly on LAN (bypasses system DNS/proxy)."""
+    labels = [p.encode("ascii") for p in hostname.strip(".").split(".") if p]
+    if not labels:
+        return []
+    qname = b"".join(bytes([len(p)]) + p for p in labels) + b"\x00"
+    # Header: ID=0, Flags=0, QDCOUNT=1; QTYPE=A(1), QCLASS=IN(1)|QU(0x8000)
+    packet = struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 0x8001)
+
+    ips = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.settimeout(0.4)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        lan_ip = detect_local_lan_ip()
+        if lan_ip and not lan_ip.startswith("127."):
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_ip))
+            except OSError:
+                pass
+        sock.sendto(packet, ("224.0.0.251", 5353))
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            try:
+                data, addr = sock.recvfrom(1500)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            # Parse any IPv4 A records in the mDNS response packet; also note responder IP.
+            if len(data) >= 12:
+                idx = 12
+                qdcount = struct.unpack("!H", data[4:6])[0]
+                ancount = struct.unpack("!H", data[6:8])[0]
+                arcount = struct.unpack("!H", data[10:12])[0]
+                def _skip_name(buf, pos):
+                    while pos < len(buf):
+                        ln = buf[pos]
+                        if ln == 0:
+                            return pos + 1
+                        if (ln & 0xC0) == 0xC0:
+                            return pos + 2
+                        pos += 1 + ln
+                    return len(buf)
+                for _ in range(qdcount):
+                    idx = _skip_name(data, idx) + 4
+                for _ in range(ancount + arcount):
+                    idx = _skip_name(data, idx)
+                    if idx + 10 > len(data):
+                        break
+                    rtype, _, _, rdlen = struct.unpack("!HHIH", data[idx:idx + 10])
+                    idx += 10
+                    if rtype == 1 and rdlen == 4 and idx + 4 <= len(data):
+                        ip = socket.inet_ntoa(data[idx:idx + 4])
+                        if ip not in ips and not ip.startswith("127."):
+                            ips.append(ip)
+                    idx += rdlen
+            if addr and addr[0] and addr[0] not in ips and not addr[0].startswith("127."):
+                ips.append(addr[0])
+            if ips:
+                break
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    return ips
 
 
 class GatewayRuntime:
@@ -223,6 +293,87 @@ class GatewayRuntime:
             "test_queued": test_queued,
         }
 
+    def execute_natural_language(self, text, device_id=None, source="nl"):
+        parsed = parse_natural_command(text)
+        if not parsed["ok"]:
+            return 400, parsed
+
+        target_id = device_id or self.default_device_id
+        results = []
+
+        if parsed["query_status"]:
+            dev = self.db.get_device(target_id)
+            st = dev["status"] if dev else None
+            if dev and dev.get("host"):
+                ok_st, live_st, _ = self.client.fetch_status(dev["host"])
+                if ok_st and live_st:
+                    self.db.upsert_device(target_id, dev["host"], online=True, status_obj=live_st)
+                    st = live_st
+            zh, en = format_status_reply(st)
+            parsed["reply_zh"] = zh
+            parsed["reply_en"] = en
+            return 200, {**parsed, "results": results}
+
+        if parsed["companion"] is not None:
+            c = parsed["companion"]
+            code, res = self.update_companion(
+                c["state"], task=c.get("task", ""), device_id=target_id, push=True, source=source
+            )
+            results.append({"action": "SET_COMPANION", "http_status": code, "result": res})
+            return code, {**parsed, "results": results}
+
+        overall_ok = True
+        for cmd in parsed["commands"]:
+            code, res = self.dispatch_command(target_id, cmd["action"], cmd.get("text", ""), source=source)
+            results.append({"action": cmd["action"], "text": cmd.get("text", ""), "http_status": code, "result": res})
+            if not res.get("ok"):
+                overall_ok = False
+                if res.get("reason") == "device_busy":
+                    parsed["reply_zh"] = "XIAO 目前正在設定或相機畫面中，請先返回番茄鐘主頁。"
+                    parsed["reply_en"] = "XIAO is currently busy in a local menu or camera view."
+
+        return (200 if overall_ok else 502), {**parsed, "ok": overall_ok, "results": results}
+
+    def discover_device(self, hostname="xiao-pomodoro.local", device_id=None, resolver=None):
+        target_id = device_id or self.default_device_id
+        candidates = []
+        if resolver is not None:
+            try:
+                infos = resolver(hostname, 80, socket.AF_INET, socket.SOCK_STREAM)
+                for info in infos:
+                    ip = info[4][0]
+                    if ip and not ip.startswith("127.") and all(c[1] != ip for c in candidates):
+                        candidates.append(("mdns", ip))
+            except OSError:
+                pass
+        else:
+            for ip in query_mdns_ipv4(hostname, timeout_s=1.5):
+                if ip and not ip.startswith("127.") and all(c[1] != ip for c in candidates):
+                    candidates.append(("mdns", ip))
+
+        existing_host = self.get_default_host(target_id)
+        if existing_host and all(ip != existing_host for _, ip in candidates):
+            candidates.append(("cached_host", existing_host))
+
+        for method, ip in candidates:
+            ok, status_obj, _ = self.client.fetch_status(ip)
+            if ok and isinstance(status_obj, dict) and status_obj.get("device") == "xiao-pomodoro":
+                self.db.upsert_device(target_id, ip, online=True, status_obj=status_obj)
+                return 200, {
+                    "ok": True,
+                    "method": method,
+                    "hostname": hostname,
+                    "device_id": target_id,
+                    "ip": ip,
+                    "online": True,
+                }
+
+        return 404, {
+            "ok": False,
+            "hostname": hostname,
+            "reason": "device_not_discovered",
+        }
+
 
 def make_handler(runtime, quiet=False):
     class GatewayHandler(BaseHTTPRequestHandler):
@@ -401,6 +552,22 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "results": res})
                 return
 
+            if path == "/api/discover":
+                hostname = "xiao-pomodoro.local"
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    body, err = self._read_json_body()
+                    if err is not None:
+                        self._send_json(400, {"ok": False, "reason": err})
+                        return
+                    hostname = str(body.get("hostname") or hostname).strip()
+                code, res = runtime.discover_device(hostname=hostname)
+                self._send_json(code, res)
+                return
+
             if path == "/api/camera/stream/stop":
                 code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
                 self._send_raw(code, ctype, raw, hdrs)
@@ -509,6 +676,14 @@ def make_handler(runtime, quiet=False):
                 code, res = runtime.update_companion(
                     state, task=task, device_id=device_id, push=push, source=source
                 )
+                self._send_json(code, res)
+                return
+
+            if path == "/api/nl/execute":
+                text = body.get("text", "")
+                device_id = body.get("device_id") or runtime.default_device_id
+                source = str(body.get("source") or "nl")
+                code, res = runtime.execute_natural_language(text, device_id=device_id, source=source)
                 self._send_json(code, res)
                 return
 

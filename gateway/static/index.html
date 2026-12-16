@@ -97,6 +97,11 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 .round-lcd.done{border-color:var(--green);color:#7ee6a1}
 .round-lcd.error{border-color:var(--red);color:#ff9f99}
 .wh-bar{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px}
+.nl-bar{background:rgba(14,26,46,.92);border:1px solid var(--border);border-radius:var(--radius);padding:9px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.nl-bar input[type=text]{flex:1;min-width:220px}
+.nl-reply{font-size:12px;color:#8ee8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px}
+button.listening{background:var(--red);border-color:var(--red);color:#fff;animation:pulse 1.1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
 
 /* Row 2 Left: Wi-Fi Panel */
 .wifi-summary{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
@@ -143,9 +148,19 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     <div class="top-actions">
       <input id="hostInput" class="ip-input" type="text" placeholder="192.168.1.6">
       <button class="compact" onclick="registerDevice()">綁定 IP</button>
+      <button class="compact primary" onclick="discoverDevice()">mDNS 搜尋</button>
       <button class="compact" onclick="refreshNow()">更新</button>
       <button id="btnBle" class="compact blue" onclick="toggleBle()">藍牙 BLE</button>
     </div>
+  </div>
+
+  <!-- VOICE & NATURAL LANGUAGE COMMAND BAR (v4.0 / v4.1 / v4.2) -->
+  <div class="nl-bar">
+    <button id="btnVoice" class="compact blue" onclick="toggleVoice()">🎙️ 語音指令</button>
+    <input id="nlInput" type="text" placeholder="說出或輸入指令：「開始 45 分鐘專注」「調亮螢幕」「拍一張」「思考中 Build」「現在還剩多久」" onkeydown="if(event.key==='Enter')runNaturalCommand('text')">
+    <button class="compact primary" onclick="runNaturalCommand('text')">執行</button>
+    <button id="btnTts" class="compact green" onclick="toggleTts()">🔊 播報 ON</button>
+    <span id="nlReply" class="nl-reply">語音／自然語言已就緒</span>
   </div>
 
   <!-- ROW 1: 3-COLUMN BENTO HERO -->
@@ -354,6 +369,10 @@ let currentHost = '';
 let liveActive = false;
 let lastBlobUrl = null;
 let activeTab = 'events';
+let ttsEnabled = true;
+let recognition = null;
+let voiceListening = false;
+let lastAnnouncedEventId = null;
 
 // Optional Web Bluetooth state (works natively on http://127.0.0.1:8800/)
 let bleDevice = null;
@@ -507,6 +526,7 @@ async function loadOverview(){
     $('evBody').innerHTML = evs.map(e =>
       `<tr><td>${shortTs(e.received_utc)}</td><td><b>${e.event}</b></td><td>${e.mode||'-'}</td><td>${e.done??'-'}</td><td>${e.source}</td></tr>`
     ).join('') || '<tr><td colspan="5" class="muted">尚無事件紀錄</td></tr>';
+    maybeAnnounceNewWebhookEvent(evs);
 
     const cmds = d.recent_commands || [];
     $('cmdCount').textContent = `(${cmds.length})`;
@@ -613,6 +633,139 @@ async function testWebhook(){
   }catch(_){
     setToast('測試回傳失敗');
   }
+}
+
+/* mDNS AUTO-DISCOVERY (v3.2) */
+async function discoverDevice(){
+  setToast('正在透過 mDNS (xiao-pomodoro.local) 搜尋 XIAO...');
+  try{
+    const r = await fetch('/api/discover', { method:'POST' });
+    const d = await r.json();
+    if (d.ok){
+      $('hostInput').value = d.ip;
+      setToast(`已找到 XIAO：${d.ip}（方式：${d.method}）`);
+      speakText('已自動找到 XIAO 設備並完成連線。');
+      loadOverview();
+    } else {
+      setToast('mDNS 未找到設備，請確認 XIAO 與電腦在同一個區域網路');
+    }
+  }catch(_){
+    setToast('搜尋請求失敗');
+  }
+}
+
+/* TTS FEEDBACK (v4.2) & VOICE / NATURAL LANGUAGE CONTROL (v4.0 / v4.1) */
+function speakText(text){
+  if (!ttsEnabled || !text || !('speechSynthesis' in window)) return;
+  try{
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'zh-TW';
+    u.rate = 1.05;
+    window.speechSynthesis.speak(u);
+  }catch(_){}
+}
+
+function toggleTts(){
+  ttsEnabled = !ttsEnabled;
+  $('btnTts').textContent = ttsEnabled ? '🔊 播報 ON' : '🔇 播報 OFF';
+  $('btnTts').className = 'compact ' + (ttsEnabled ? 'green' : '');
+  if (ttsEnabled){
+    speakText('語音播報已開啟');
+  } else if ('speechSynthesis' in window){
+    window.speechSynthesis.cancel();
+  }
+}
+
+function maybeAnnounceNewWebhookEvent(evs){
+  if (!evs || !evs.length) return;
+  const newestId = evs[0].id;
+  if (lastAnnouncedEventId === null){
+    lastAnnouncedEventId = newestId;
+    return;
+  }
+  if (newestId <= lastAnnouncedEventId) return;
+  const fresh = evs.filter(e => e.id > lastAnnouncedEventId && e.source === 'webhook');
+  lastAnnouncedEventId = newestId;
+  for (const e of fresh.reverse()){
+    if (e.event === 'FOCUS_COMPLETED'){
+      speakText(`專注完成，辛苦了！今天已經完成 ${e.done ?? ''} 次專注，休息一下吧。`);
+    } else if (e.event === 'BREAK_COMPLETED'){
+      speakText('休息時間結束，準備開始下一輪專注。');
+    } else if (e.event === 'FOCUS_STARTED'){
+      speakText('專注開始，加油！');
+    }
+  }
+}
+
+async function runNaturalCommand(source, overrideText){
+  const text = (overrideText !== undefined ? overrideText : $('nlInput').value).trim();
+  if (!text){ setToast('請先輸入或說出指令'); return; }
+  $('nlReply').textContent = '解析中...';
+  try{
+    const r = await fetch('/api/nl/execute', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ text, source: source || 'nl' })
+    });
+    const d = await r.json();
+    const reply = d.reply_zh || d.reply_en || (d.ok ? '已執行' : d.reason);
+    $('nlReply').textContent = reply;
+    setToast(`[${d.intent || 'nl'}] ${reply}`);
+    speakText(reply);
+    if (d.ok && d.ui_action === 'take_photo'){
+      takePhoto();
+    } else if (d.ok && d.ui_action === 'start_live'){
+      startLive();
+    } else if (d.ok && d.ui_action === 'stop_live'){
+      stopLive();
+    }
+    if (d.ok && overrideText === undefined){
+      $('nlInput').value = '';
+    }
+    loadOverview();
+  }catch(_){
+    $('nlReply').textContent = '自然語言指令執行失敗';
+    setToast('無法連線至 Gateway /api/nl/execute');
+  }
+}
+
+function toggleVoice(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR){
+    setToast('此瀏覽器不支援 Web Speech 語音辨識（請使用桌面 Chrome / Edge）');
+    return;
+  }
+  if (voiceListening && recognition){
+    recognition.stop();
+    return;
+  }
+  recognition = new SR();
+  recognition.lang = 'zh-TW';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onstart = () => {
+    voiceListening = true;
+    $('btnVoice').textContent = '⏹️ 聆聽中...';
+    $('btnVoice').className = 'compact listening';
+    $('nlReply').textContent = '請說出指令...';
+  };
+  recognition.onresult = (ev) => {
+    const transcript = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+    if (transcript){
+      $('nlInput').value = transcript;
+      runNaturalCommand('voice', transcript);
+    }
+  };
+  recognition.onerror = (ev) => {
+    setToast('語音辨識錯誤：' + (ev.error || 'unknown'));
+  };
+  recognition.onend = () => {
+    voiceListening = false;
+    $('btnVoice').textContent = '🎙️ 語音指令';
+    $('btnVoice').className = 'compact blue';
+  };
+  recognition.start();
 }
 
 /* CAMERA (Proxied through Gateway -> 100% immune to FlClash proxy!) */
