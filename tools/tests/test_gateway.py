@@ -332,6 +332,11 @@ class GatewayServerIntegrationTests(unittest.TestCase):
             self.assertIn("multipart/x-mixed-replace", resp.headers.get("Content-Type", ""))
             self.assertIn(b"--xiaoframe", resp.read())
 
+        with self.opener.open(self.base_url + "/api/camera/live-grab", timeout=3.0) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
+            self.assertEqual(resp.read(), b"\xff\xd8\xff\xd9")
+
         code, res = self._post("/api/camera/stream/stop")
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])

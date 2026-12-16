@@ -129,6 +129,10 @@ class GatewayRuntime:
         self._stop_event = threading.Event()
         self._poll_thread = None
         self._companion_lock = threading.Lock()
+        self._stream_lock = threading.Lock()
+        self._last_stream_jpeg = None
+        self._last_stream_size = ""
+        self._last_stream_ts = 0.0
         self._companion_state = {
             "state": "idle",
             "task": "",
@@ -141,6 +145,20 @@ class GatewayRuntime:
     def get_companion_state(self):
         with self._companion_lock:
             return dict(self._companion_state)
+
+    def set_last_stream_jpeg(self, jpeg_bytes, size_label=""):
+        with self._stream_lock:
+            self._last_stream_jpeg = bytes(jpeg_bytes)
+            self._last_stream_size = str(size_label or "")
+            self._last_stream_ts = time.monotonic()
+
+    def get_last_stream_jpeg(self, max_age_s=6.0):
+        with self._stream_lock:
+            if not self._last_stream_jpeg:
+                return None, ""
+            if (time.monotonic() - self._last_stream_ts) > max_age_s:
+                return None, ""
+            return self._last_stream_jpeg, self._last_stream_size
 
     def poll_all_devices(self):
         results = []
@@ -505,6 +523,19 @@ def make_handler(runtime, quiet=False):
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
+            if path == "/api/camera/live-grab":
+                jpeg_bytes, size_lbl = runtime.get_last_stream_jpeg(max_age_s=6.0)
+                if not jpeg_bytes:
+                    self._send_json(404, {"ok": False, "reason": "no_active_live_frame"})
+                    return
+                self._send_raw(
+                    200,
+                    "image/jpeg",
+                    jpeg_bytes,
+                    {"X-Camera-Mode": "live-grab", "X-Camera-Size": size_lbl or "QVGA"},
+                )
+                return
+
             if path == "/api/camera/stream":
                 size = str(qs.get("size", ["QVGA"])[0]).upper()
                 host = runtime.get_default_host()
@@ -526,12 +557,23 @@ def make_handler(runtime, quiet=False):
                     self.send_header("Access-Control-Allow-Origin", "*")
                     self.send_header("Connection", "close")
                     self.end_headers()
+                    frame_buf = bytearray()
                     while True:
                         chunk = upstream.read1(4096) if hasattr(upstream, "read1") else upstream.read(2048)
                         if not chunk:
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
+                        # Extract latest complete JPEG frame (SOI..EOI) for instant 0ms live-grab shutter.
+                        frame_buf.extend(chunk)
+                        if len(frame_buf) > 131072:
+                            del frame_buf[:-65536]
+                        soi = frame_buf.find(b"\xff\xd8")
+                        if soi != -1:
+                            eoi = frame_buf.find(b"\xff\xd9", soi + 2)
+                            if eoi != -1:
+                                runtime.set_last_stream_jpeg(frame_buf[soi:eoi + 2], size)
+                                del frame_buf[:eoi + 2]
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     pass
                 finally:

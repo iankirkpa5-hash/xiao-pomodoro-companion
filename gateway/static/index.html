@@ -86,6 +86,14 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 .cam-stage{flex:1;min-height:230px;background:#050b14;border:1px solid #182b44;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
 .cam-stage img{display:none;width:100%;height:100%;max-height:310px;object-fit:contain;background:#000}
 .cam-stage.flash{box-shadow:inset 0 0 0 3px #fff;transition:box-shadow .12s}
+.snap-strip{display:none;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--teal);border-radius:10px;padding:7px 9px}
+.snap-strip.show{display:flex}
+.snap-thumb{width:76px;height:57px;object-fit:cover;border-radius:7px;border:1px solid #2b496e;cursor:pointer;background:#000;flex:0 0 auto}
+.snap-info{flex:1;min-width:0;font-size:11.5px;line-height:1.4}
+.snap-info b{display:block;color:#7ee6a1;font-size:12px}
+.lightbox{display:none;position:fixed;inset:0;background:rgba(4,9,18,.88);z-index:999;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:20px;backdrop-filter:blur(6px)}
+.lightbox.show{display:flex}
+.lightbox img{max-width:92vw;max-height:80vh;border-radius:12px;border:1px solid var(--border-hi);background:#000}
 .cam-placeholder{padding:18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6}
 .cam-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--muted);background:var(--panel);border:1px solid #182b44;border-radius:9px;padding:7px 10px}
 
@@ -238,6 +246,15 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <span style="opacity:.75">所有影像由本地 Gateway 免代理轉發，不受系統代理影響</span>
         </div>
       </div>
+      <div id="snapStrip" class="snap-strip">
+        <img id="snapThumb" class="snap-thumb" alt="Captured Photo" onclick="openLightbox()" title="點擊放大檢視">
+        <div class="snap-info">
+          <b id="snapTitle">已拍攝照片</b>
+          <span id="snapSub" class="muted">--</span>
+        </div>
+        <button class="compact blue" onclick="openLightbox()">放大</button>
+        <button class="compact green" onclick="savePhoto()">下載</button>
+      </div>
       <div class="cam-meta">
         <span id="camMetaText">鏡頭平時自動關閉以保持低溫</span>
         <span id="camMetaRight">72°C 自動保護</span>
@@ -351,6 +368,15 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     <div>
       <a id="deviceDirectLink" href="#" target="_blank" style="display:none">開啟設備原生頁面 →</a>
     </div>
+  </div>
+</div>
+
+<!-- FULLSCREEN PHOTO PREVIEW LIGHTBOX -->
+<div id="photoLightbox" class="lightbox" onclick="if(event.target===this)closeLightbox()">
+  <img id="lightboxImg" alt="XIAO Captured Photo">
+  <div class="row" style="flex:0 0 auto">
+    <button class="compact green" onclick="savePhoto()">下載這張照片</button>
+    <button class="compact" onclick="closeLightbox()">關閉預覽</button>
   </div>
 </div>
 
@@ -825,7 +851,44 @@ function flashShutter(){
   setTimeout(() => stage.classList.remove('flash'), 160);
 }
 
+function showCapturedPreview(blob, titleText, detailText){
+  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+  lastBlobUrl = URL.createObjectURL(blob);
+  $('snapThumb').src = lastBlobUrl;
+  $('lightboxImg').src = lastBlobUrl;
+  $('snapTitle').textContent = titleText;
+  $('snapSub').textContent = detailText;
+  $('snapStrip').classList.add('show');
+  $('btnSave').disabled = false;
+  flashShutter();
+}
+
+function openLightbox(){
+  if (!lastBlobUrl) return;
+  $('photoLightbox').classList.add('show');
+}
+
+function closeLightbox(){
+  $('photoLightbox').classList.remove('show');
+}
+
 async function captureCurrentLiveFrame(){
+  // Prefer authentic raw OV2640 JPEG from Gateway's live stream cache (0ms, zero re-encode loss).
+  try{
+    const r = await fetch(`/api/camera/live-grab?t=${Date.now()}`, { cache:'no-store' });
+    if (r.ok){
+      const blob = await r.blob();
+      const kb = (blob.size / 1024).toFixed(1);
+      const sz = r.headers.get('X-Camera-Size') || 'QVGA';
+      const ts = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+      showCapturedPreview(blob, `即時抓拍完成 (${sz})`, `${kb} KB · ${ts} · 點縮圖可放大`);
+      $('camMetaText').textContent = `即時抓拍成功 (${sz} · ${kb} KB)，Live 串流繼續中`;
+      setToast(`已從即時串流抓拍照片 (${kb} KB)`);
+      return true;
+    }
+  }catch(_){}
+
+  // Fallback to canvas grab if live-grab cache not yet populated.
   const img = $('camImg');
   if (!img || !img.naturalWidth || !img.naturalHeight){
     return false;
@@ -837,12 +900,10 @@ async function captureCurrentLiveFrame(){
   ctx.drawImage(img, 0, 0);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
   if (!blob) return false;
-  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
-  lastBlobUrl = URL.createObjectURL(blob);
-  $('btnSave').disabled = false;
-  flashShutter();
   const kb = (blob.size / 1024).toFixed(1);
-  $('camMetaText').textContent = `即時抓拍成功 ${canvas.width}×${canvas.height} · ${kb} KB（串流繼續中，按「下載」儲存照片）`;
+  const ts = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+  showCapturedPreview(blob, `即時抓拍完成 (${canvas.width}×${canvas.height})`, `${kb} KB · ${ts} · 點縮圖可放大`);
+  $('camMetaText').textContent = `即時抓拍成功 ${canvas.width}×${canvas.height} · ${kb} KB（串流繼續中）`;
   setToast(`已從即時畫面抓拍 ${canvas.width}×${canvas.height} (${kb} KB)`);
   return true;
 }
@@ -889,22 +950,20 @@ async function takePhoto(){
       return;
     }
     const blob = await res.blob();
-    if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
-    lastBlobUrl = URL.createObjectURL(blob);
-    $('camPlaceholder').style.display = 'none';
-    const img = $('camImg');
-    img.src = lastBlobUrl;
-    img.style.display = 'block';
-    flashShutter();
     const w = res.headers.get('X-Camera-Width') || '?';
     const h = res.headers.get('X-Camera-Height') || '?';
     const ms = res.headers.get('X-Camera-Capture-Ms') || '?';
     const tc = res.headers.get('X-Camera-Temp-C') || '--';
     const kb = (blob.size / 1024).toFixed(1);
+    const ts = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+    showCapturedPreview(blob, `高畫質拍攝完成 (${w}×${h})`, `${kb} KB · ${ms} ms · ${tc}°C · ${ts}`);
+    $('camPlaceholder').style.display = 'none';
+    const img = $('camImg');
+    img.src = lastBlobUrl;
+    img.style.display = 'block';
     $('camMetaText').textContent = `${w}×${h} · ${kb} KB · ${ms} ms · ${tc}°C（已自動釋放鏡頭）`;
     $('camPill').textContent = '拍攝完成';
     $('camPill').className = 'pill ok';
-    $('btnSave').disabled = false;
     setToast(`已拍下 ${w}×${h} 照片 (${kb} KB)`);
   }catch(e){
     $('camMetaText').textContent = '拍照連線錯誤';
