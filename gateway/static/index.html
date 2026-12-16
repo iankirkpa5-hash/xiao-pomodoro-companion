@@ -3,282 +3,842 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>XIAO v3.0 Local Gateway & Coding Companion</title>
+<title>XIAO Pomodoro · All-in-One Control Room</title>
 <style>
-:root{--bg:#060d18;--card:#0f1b2d;--panel:#0a1322;--border:#203550;--ink:#eef5fb;--muted:#8faac6;--teal:#2696b2;--blue:#52a8f8;--green:#4aac68;--amber:#f4b654;--red:#e55b52}
+:root{
+  --bg:#060c17;--bg2:#0a1324;--card:#0e1a2e;--panel:#091221;--panel2:#0d182b;
+  --border:#1d314d;--border-hi:#2d4a70;--ink:#eef5fb;--muted:#8aa6c4;
+  --teal:#26a5be;--blue:#4fa6f8;--green:#45b86e;--amber:#f3b54d;--red:#e55b52;
+  --radius:14px;
+}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);padding:20px}
-.shell{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
-.brand{font-size:20px;font-weight:800;letter-spacing:.3px}
-.brand small{display:block;font-size:12px;color:var(--muted);font-weight:500;margin-top:2px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
-.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:12px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.title{font-size:15px;font-weight:700}
-.pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#192c46;color:var(--muted)}
-.pill.ok{background:rgba(74,172,104,.18);color:#7ae29b}
-.pill.blue{background:rgba(82,168,248,.18);color:#8ac7ff}
-.pill.amber{background:rgba(244,182,84,.18);color:#ffd285}
-.pill.red{background:rgba(229,91,82,.18);color:#ff9e98}
-.clock{text-align:center;padding:6px 0}
-.mode{font-size:13px;color:var(--amber);text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
-.time{font-size:52px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0}
-.stats-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.stat{background:var(--panel);border:1px solid #1b2d45;border-radius:10px;padding:8px;text-align:center}
-.stat span{font-size:11px;color:var(--muted)}
-.stat b{display:block;font-size:14px;margin-top:2px}
-.row{display:flex;gap:8px;flex-wrap:wrap}
-button{flex:1;min-width:78px;border:1px solid var(--border);background:#16263d;color:var(--ink);padding:9px 12px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer}
-button:hover{border-color:var(--blue)}
-button.primary{background:var(--teal);border-color:var(--teal);color:#05131c}
-button.blue{background:var(--blue);border-color:var(--blue);color:#041221}
-button.green{background:var(--green);border-color:var(--green);color:#04190c}
-button.amber{background:var(--amber);border-color:var(--amber);color:#1f1302}
-button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
-input[type=text]{flex:2;min-width:140px;background:var(--panel);border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:9px 12px;font-size:13px}
-.chart{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;align-items:end;height:140px;padding:12px 6px 4px;background:var(--panel);border:1px solid #1b2d45;border-radius:12px}
-.bar-col{display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end}
-.bar-val{font-size:11px;color:var(--ink);font-variant-numeric:tabular-nums}
-.bar{width:100%;max-width:34px;border-radius:6px 6px 2px 2px;background:linear-gradient(180deg,var(--teal),#185a73);min-height:4px;transition:height .25s}
-.bar-lbl{font-size:11px;color:var(--muted)}
-.table-wrap{max-height:240px;overflow:auto;background:var(--panel);border:1px solid #1b2d45;border-radius:12px}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:8px 10px;border-bottom:1px solid #16263b;text-align:left;white-space:nowrap}
-th{color:var(--muted);position:sticky;top:0;background:#0d1829}
+html,body{margin:0;padding:0;background:radial-gradient(circle at 12% 0%,#0f213b 0%,var(--bg) 55%);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans TC",sans-serif;min-height:100vh}
+.shell{max-width:1440px;margin:0 auto;padding:14px 18px 20px;display:flex;flex-direction:column;gap:14px}
+
+/* Top Command Bar */
+.topbar{background:rgba(14,26,46,.92);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;backdrop-filter:blur(8px)}
+.brand-wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-size:17px;font-weight:800;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
+.brand-dot{width:10px;height:10px;border-radius:50%;background:var(--teal);box-shadow:0 0 10px var(--teal)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:#162741;color:var(--muted);border:1px solid rgba(255,255,255,.06);white-space:nowrap}
+.pill.ok{background:rgba(69,184,110,.16);color:#7ee6a1;border-color:rgba(69,184,110,.35)}
+.pill.blue{background:rgba(79,166,248,.16);color:#8ac7ff;border-color:rgba(79,166,248,.35)}
+.pill.amber{background:rgba(243,181,77,.16);color:#ffd585;border-color:rgba(243,181,77,.35)}
+.pill.red{background:rgba(229,91,82,.16);color:#ff9f99;border-color:rgba(229,91,82,.35)}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Bento Grids */
+.bento-top{display:grid;grid-template-columns:1.05fr 1.25fr 0.95fr;gap:14px;align-items:stretch}
+.bento-bot{display:grid;grid-template-columns:1fr 1.25fr;gap:14px;align-items:stretch}
+@media (max-width:1180px){
+  .bento-top{grid-template-columns:1fr 1fr}
+  .bento-top .card-companion{grid-column:1 / -1}
+  .bento-bot{grid-template-columns:1fr}
+}
+@media (max-width:760px){
+  .bento-top{grid-template-columns:1fr}
+  .shell{padding:10px}
+}
+
+/* Cards */
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.card-head{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:24px}
+.card-title{font-size:14px;font-weight:700;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
+.sub-label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-top:2px}
 .muted{color:var(--muted);font-size:12px}
-.toast{font-size:12px;color:var(--muted);text-align:center}
-a.link{color:#7ae29b;text-decoration:none;font-size:12px;font-weight:600}
+
+/* Buttons & Inputs */
+.row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.row.nowrap{flex-wrap:nowrap}
+button{flex:1;min-width:60px;border:1px solid var(--border);background:#15253d;color:var(--ink);padding:8px 10px;border-radius:9px;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,transform .05s;white-space:nowrap}
+button:hover:not(:disabled){border-color:var(--blue);background:#1a2e4c}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{opacity:.42;cursor:not-allowed}
+button.compact{flex:0 0 auto;padding:7px 11px}
+button.primary{background:var(--teal);border-color:var(--teal);color:#04141d}
+button.primary:hover:not(:disabled){background:#2db7d2;border-color:#2db7d2}
+button.blue{background:var(--blue);border-color:var(--blue);color:#041221}
+button.blue:hover:not(:disabled){background:#6bb6fa}
+button.green{background:var(--green);border-color:var(--green);color:#041a0c}
+button.green:hover:not(:disabled){background:#57c97f}
+button.amber{background:var(--amber);border-color:var(--amber);color:#211402}
+button.amber:hover:not(:disabled){background:#f7c268}
+button.warn{background:rgba(229,91,82,.15);border-color:rgba(229,91,82,.45);color:#ff9f99}
+button.warn:hover:not(:disabled){background:rgba(229,91,82,.26)}
+input[type=text],input[type=password],select{flex:1;min-width:110px;background:var(--panel);border:1px solid var(--border);color:var(--ink);border-radius:9px;padding:8px 10px;font-size:12px;outline:none}
+input:focus,select:focus{border-color:var(--blue)}
+input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
+
+/* Column 1: Pomodoro Timer */
+.clock-panel{background:var(--panel);border:1px solid #182b44;border-radius:12px;padding:12px 10px;text-align:center}
+.mode{font-size:12px;color:var(--amber);text-transform:uppercase;letter-spacing:1.4px;font-weight:800}
+.time{font-size:50px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.05;margin:4px 0 2px;letter-spacing:1px}
+.metrics-6{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.metric{background:var(--panel);border:1px solid #182b44;border-radius:9px;padding:6px 8px;text-align:center}
+.metric span{display:block;font-size:10px;color:var(--muted)}
+.metric b{display:block;font-size:13px;margin-top:2px;font-variant-numeric:tabular-nums}
+.seg-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.seg-box{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.seg-box .row button{padding:6px 4px;min-width:0;font-size:11px}
+
+/* Column 2: Camera Viewfinder */
+.cam-stage{flex:1;min-height:230px;background:#050b14;border:1px solid #182b44;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
+.cam-stage img{display:none;width:100%;height:100%;max-height:310px;object-fit:contain;background:#000}
+.cam-placeholder{padding:18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6}
+.cam-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--muted);background:var(--panel);border:1px solid #182b44;border-radius:9px;padding:7px 10px}
+
+/* Column 3: Companion */
+.comp-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.banner-preview{background:var(--panel);border:1px solid #182b44;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px;margin-top:auto}
+.round-lcd{background:radial-gradient(circle at 50% 35%,#132742,#07101d);border:2px solid #2a476d;border-radius:12px;padding:10px 12px;text-align:center;font-family:ui-monospace,Consolas,monospace;font-size:13px;font-weight:700;color:#8ee8ff;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Row 2 Left: Wi-Fi Panel */
+.wifi-summary{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.ap-list{display:flex;flex-direction:column;gap:5px;max-height:132px;overflow:auto;background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:6px}
+.ap-item{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#101e34;border:1px solid #1d3250;padding:6px 9px;border-radius:8px;font-size:12px;color:var(--ink);cursor:pointer;flex:0 0 auto}
+.ap-item:hover{border-color:var(--blue)}
+.ap-meta{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.wifi-form{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+@media (max-width:600px){.wifi-form{grid-template-columns:1fr}}
+
+/* Row 2 Right: 7-Day Chart + Tabbed Logs */
+.chart{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;align-items:end;height:112px;padding:10px 8px 6px;background:var(--panel);border:1px solid #182b44;border-radius:11px}
+.bar-col{display:flex;flex-direction:column;align-items:center;gap:3px;height:100%;justify-content:flex-end}
+.bar-val{font-size:10px;color:var(--ink);font-variant-numeric:tabular-nums}
+.bar{width:100%;max-width:34px;border-radius:5px 5px 2px 2px;background:linear-gradient(180deg,var(--teal),#155168);min-height:4px;transition:height .25s}
+.bar-lbl{font-size:10px;color:var(--muted)}
+.tabs{display:flex;gap:6px;align-items:center}
+.tab-btn{flex:0 0 auto;padding:5px 11px;font-size:12px;border-radius:8px;background:var(--panel);border:1px solid var(--border);color:var(--muted)}
+.tab-btn.active{background:#183050;border-color:var(--blue);color:var(--ink)}
+.table-wrap{height:165px;overflow:auto;background:var(--panel);border:1px solid #182b44;border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:11.5px}
+th,td{padding:6px 9px;border-bottom:1px solid #14243a;text-align:left;white-space:nowrap}
+th{color:var(--muted);position:sticky;top:0;background:#0c1728;font-weight:600}
+td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+
+/* Footer Toast */
+.footer-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 4px;font-size:12px;color:var(--muted)}
+.footer-bar a{color:#7ee6a1;text-decoration:none;font-weight:600}
 </style>
 </head>
 <body>
 <div class="shell">
-  <div class="header">
-    <div class="brand">
-      XIAO Pomodoro · v3.0 Local Gateway
-      <small>SQLite Focus Analytics · Device Registry · Coding Companion Hook</small>
+  <!-- TOP COMMAND BAR -->
+  <div class="topbar">
+    <div class="brand-wrap">
+      <div class="brand"><span class="brand-dot"></span>XIAO Pomodoro · Control Room</div>
+      <div class="chips">
+        <span id="lanPill" class="pill">LAN Checking...</span>
+        <span id="blePill" class="pill">BLE 未連線</span>
+        <span id="netChip" class="pill">Wi-Fi: --</span>
+        <span id="ntpChip" class="pill">NTP: --</span>
+      </div>
     </div>
-    <div class="row" style="flex:0 0 auto">
-      <input id="hostInput" type="text" style="min-width:150px" placeholder="192.168.1.6">
-      <button style="flex:0 0 auto" onclick="registerDevice()">Bind XIAO IP</button>
-      <button style="flex:0 0 auto" onclick="refreshNow()">Poll Now</button>
+    <div class="top-actions">
+      <input id="hostInput" class="ip-input" type="text" placeholder="192.168.1.6">
+      <button class="compact" onclick="registerDevice()">綁定 IP</button>
+      <button class="compact" onclick="refreshNow()">更新</button>
+      <button id="btnBle" class="compact blue" onclick="toggleBle()">藍牙 BLE</button>
     </div>
   </div>
 
-  <div class="grid">
+  <!-- ROW 1: 3-COLUMN BENTO HERO -->
+  <div class="bento-top">
+    <!-- CARD 1: LIVE POMODORO TERMINAL -->
     <div class="card">
-      <div class="top">
-        <div class="title">Live Terminal Status</div>
-        <div id="devPill" class="pill">Checking...</div>
+      <div class="card-head">
+        <div class="card-title">番茄鐘終端 & 遠端控制</div>
+        <span id="ctrlModePill" class="pill blue">LAN</span>
       </div>
-      <div class="clock">
+      <div class="clock-panel">
         <div id="mode" class="mode">--</div>
         <div id="timer" class="time">--:--</div>
-        <div id="subLine" class="muted">Host: --</div>
+        <div id="subLine" class="muted">等待設備回報...</div>
       </div>
-      <div class="stats-row">
-        <div class="stat"><span>Done</span><b id="done">-</b></div>
-        <div class="stat"><span>Mic</span><b id="mic">-</b></div>
-        <div class="stat"><span>RSSI</span><b id="rssi">-</b></div>
-        <div class="stat"><span>Bright</span><b id="bright">-</b></div>
-      </div>
-      <div class="row">
-        <button class="primary" onclick="sendCmd('START')">Start</button>
-        <button onclick="sendCmd('PAUSE')">Pause</button>
-        <button class="warn" onclick="sendCmd('RESET')">Reset</button>
+      <div class="metrics-6">
+        <div class="metric"><span>完成數</span><b id="done">-</b></div>
+        <div class="metric"><span>專注長度</span><b id="focusMin">-</b></div>
+        <div class="metric"><span>螢幕亮度</span><b id="bright">-</b></div>
+        <div class="metric"><span>麥克風</span><b id="mic">-</b></div>
+        <div class="metric"><span>訊號 RSSI</span><b id="rssi">-</b></div>
+        <div class="metric"><span>晶片溫度</span><b id="tempC">-</b></div>
       </div>
       <div class="row">
-        <button onclick="sendCmd('SET_FOCUS_25')">25m</button>
-        <button onclick="sendCmd('SET_FOCUS_45')">45m</button>
-        <button onclick="sendCmd('SET_FOCUS_50')">50m</button>
-        <button onclick="sendCmd('SET_BRIGHTNESS_30')">30%</button>
-        <button onclick="sendCmd('SET_BRIGHTNESS_60')">60%</button>
-        <button onclick="sendCmd('SET_BRIGHTNESS_100')">100%</button>
+        <button class="primary" onclick="dispatchAction('START')">開始 Start</button>
+        <button onclick="dispatchAction('PAUSE')">暫停 Pause</button>
+        <button class="warn" onclick="dispatchAction('RESET')">重置 Reset</button>
       </div>
-      <div class="top">
-        <span id="ntpLine" class="muted">NTP: --</span>
-        <a id="deviceUiLink" class="link" href="#" target="_blank" style="display:none">Open XIAO Camera / Device UI →</a>
+      <div class="seg-grid">
+        <div class="seg-box">
+          <div class="sub-label">專注時長</div>
+          <div class="row nowrap">
+            <button onclick="dispatchAction('SET_FOCUS_25')">25m</button>
+            <button onclick="dispatchAction('SET_FOCUS_45')">45m</button>
+            <button onclick="dispatchAction('SET_FOCUS_50')">50m</button>
+          </div>
+        </div>
+        <div class="seg-box">
+          <div class="sub-label">圓屏亮度</div>
+          <div class="row nowrap">
+            <button onclick="dispatchAction('SET_BRIGHTNESS_30')">30%</button>
+            <button onclick="dispatchAction('SET_BRIGHTNESS_60')">60%</button>
+            <button onclick="dispatchAction('SET_BRIGHTNESS_100')">100%</button>
+          </div>
+        </div>
+      </div>
+      <div class="row">
+        <button class="warn" onclick="dispatchAction('CLEAR_STATS')">清除今日完成計數 (Clear Done)</button>
       </div>
     </div>
 
+    <!-- CARD 2: WIRELESS OV2640 CAMERA -->
     <div class="card">
-      <div class="top">
-        <div class="title">Coding Companion Mode (v4.3)</div>
-        <div id="compPill" class="pill">idle</div>
-      </div>
-      <div class="muted">一鍵把目前開發／AI 狀態推播到 XIAO 圓屏，同時寫入 SQLite 紀錄。</div>
-      <div class="row">
-        <input id="taskInput" type="text" maxlength="24" placeholder="Task label, e.g. Build v3 / Fix bug">
+      <div class="card-head">
+        <div class="card-title">OV2640 無線相機（即時串流 / 拍照）</div>
+        <span id="camPill" class="pill">待機中</span>
       </div>
       <div class="row">
-        <button class="blue" onclick="setCompanion('thinking')">Thinking</button>
-        <button class="amber" onclick="setCompanion('working')">Working</button>
-        <button class="green" onclick="setCompanion('done')">Done</button>
-        <button class="warn" onclick="setCompanion('error')">Error</button>
+        <select id="camSize" style="flex:1.2">
+          <option value="QVGA" selected>QVGA 320×240（流暢 Live）</option>
+          <option value="VGA">VGA 640×480（高清 Live）</option>
+          <option value="SVGA">SVGA 800×600（拍照）</option>
+          <option value="UXGA">UXGA 1600×1200（超高畫質拍照）</option>
+        </select>
+        <button id="btnLive" class="compact blue" onclick="toggleLive()">開始 Live</button>
+        <button id="btnSnap" class="compact primary" onclick="takePhoto()">拍一張</button>
+        <button id="btnSave" class="compact" onclick="savePhoto()" disabled>下載</button>
       </div>
-      <div class="top" style="margin-top:4px">
-        <div class="title">Custom Round Display Banner</div>
+      <div class="cam-stage">
+        <img id="camImg" alt="XIAO OV2640 Camera">
+        <div id="camPlaceholder" class="cam-placeholder">
+          點擊上方 <b>開始 Live</b>（Port 81 即時 MJPEG，60 秒溫控保護）<br>
+          或按 <b>拍一張</b> 擷取最高 UXGA 高清照片<br>
+          <span style="opacity:.75">所有影像由本地 Gateway 免代理轉發，不受系統代理影響</span>
+        </div>
       </div>
+      <div class="cam-meta">
+        <span id="camMetaText">鏡頭平時自動關閉以保持低溫</span>
+        <span id="camMetaRight">72°C 自動保護</span>
+      </div>
+    </div>
+
+    <!-- CARD 3: CODING COMPANION & ROUND LCD BANNER -->
+    <div class="card card-companion">
+      <div class="card-head">
+        <div class="card-title">Coding Companion & 圓屏推播</div>
+        <span id="compPill" class="pill">idle</span>
+      </div>
+      <div class="muted">一鍵同步開發／AI 狀態到 XIAO 圓屏，並寫入 SQLite。</div>
+      <div class="row">
+        <input id="taskInput" type="text" maxlength="24" placeholder="任務標籤，例如 Build v3 / Fix bug">
+      </div>
+      <div class="comp-grid">
+        <button class="blue" onclick="setCompanion('thinking')">Thinking 思考中</button>
+        <button class="amber" onclick="setCompanion('working')">Working 執行中</button>
+        <button class="green" onclick="setCompanion('done')">Done 已完成</button>
+        <button class="warn" onclick="setCompanion('error')">Error 發生錯誤</button>
+      </div>
+      <div class="row">
+        <button onclick="setCompanion('idle')">重設為 Idle（待機）</button>
+      </div>
+      <div class="sub-label" style="margin-top:4px">自訂圓屏橫幅（ASCII，最多 32 字）</div>
       <div class="row">
         <input id="msgInput" type="text" maxlength="32" placeholder="Take a short break">
-        <button class="primary" style="flex:0 0 auto" onclick="sendMsg()">Show</button>
+        <button class="compact primary" onclick="sendMsg()">推播圓屏</button>
       </div>
-      <div class="muted" id="compMeta">Last push: Ready</div>
-    </div>
-
-    <div class="card">
-      <div class="top">
-        <div class="title">7-Day Focus History (SQLite)</div>
-        <div id="weekTotal" class="pill ok">0 sessions</div>
+      <div class="banner-preview">
+        <div class="card-head">
+          <span class="sub-label" style="margin:0">目前圓屏訊息預覽</span>
+          <span id="compTime" class="muted">--</span>
+        </div>
+        <div id="lcdPreview" class="round-lcd">Ready</div>
       </div>
-      <div id="chart" class="chart"></div>
-      <div class="muted">自動彙整來自 XIAO Webhook 的 <code>FOCUS_COMPLETED</code> 次數與每日活動量。</div>
     </div>
   </div>
 
-  <div class="grid">
+  <!-- ROW 2: 2-COLUMN UTILITY BENTO -->
+  <div class="bento-bot">
+    <!-- CARD 4: UNIFIED WI-FI PROVISIONING (LAN + BLE) -->
     <div class="card">
-      <div class="top">
-        <div class="title">Recent Events (SQLite)</div>
-        <div id="evCount" class="pill">0</div>
+      <div class="card-head">
+        <div class="card-title">Wi-Fi 配網與網路診斷（LAN / BLE 合一）</div>
+        <span id="wifiChanPill" class="pill">LAN 模式</span>
       </div>
-      <div class="table-wrap">
+      <div class="wifi-summary">
+        <span id="wifiDetail">SSID: -- · IP: -- · Source: --</span>
+        <span id="netCheckInfo" class="muted">外網: --</span>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="scanWifi()">掃描 2.4 GHz Wi-Fi</button>
+        <button onclick="runNetCheck()">測試外網連線</button>
+        <button class="warn" onclick="clearWifi()">清除 NVS 憑據</button>
+      </div>
+      <div id="apList" class="ap-list">
+        <div class="muted" style="padding:6px">按「掃描 2.4 GHz Wi-Fi」列出周邊熱點，點擊項目可自動填入 SSID</div>
+      </div>
+      <div class="wifi-form">
+        <input id="wifiSsid" type="text" maxlength="32" placeholder="Wi-Fi 名稱 (SSID, 2.4G)">
+        <div class="row nowrap" style="gap:5px">
+          <input id="wifiPass" type="password" maxlength="63" placeholder="密碼 (開放熱點留空)">
+          <button class="compact" onclick="togglePass()">顯示</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="green" onclick="saveWifi()">儲存至 NVS 並立即連線 Wi-Fi</button>
+      </div>
+    </div>
+
+    <!-- CARD 5: 7-DAY FOCUS ANALYTICS + TABBED LOGS -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">7 天專注統計 & SQLite 紀錄</div>
+        <span id="weekTotal" class="pill ok">0 sessions</span>
+      </div>
+      <div id="chart" class="chart"></div>
+      <div class="card-head" style="margin-top:2px">
+        <div class="tabs">
+          <button id="tabEvents" class="tab-btn active" onclick="switchTab('events')">事件紀錄 <span id="evCount">(0)</span></button>
+          <button id="tabCommands" class="tab-btn" onclick="switchTab('commands')">指令稽核 <span id="cmdCount">(0)</span></button>
+        </div>
+        <span class="muted">自動每 2 秒同步</span>
+      </div>
+      <div id="panelEvents" class="table-wrap">
         <table>
-          <thead><tr><th>Time (UTC)</th><th>Event</th><th>Mode</th><th>Done</th><th>Source</th></tr></thead>
+          <thead><tr><th>時間 (UTC)</th><th>事件</th><th>模式</th><th>完成</th><th>來源</th></tr></thead>
           <tbody id="evBody"></tbody>
         </table>
       </div>
-    </div>
-
-    <div class="card">
-      <div class="top">
-        <div class="title">Command Audit Log (SQLite)</div>
-        <div id="cmdCount" class="pill">0</div>
-      </div>
-      <div class="table-wrap">
+      <div id="panelCommands" class="table-wrap" style="display:none">
         <table>
-          <thead><tr><th>Time (UTC)</th><th>Action</th><th>Text</th><th>Result</th><th>Source</th></tr></thead>
+          <thead><tr><th>時間 (UTC)</th><th>指令</th><th>內容</th><th>結果</th><th>來源</th></tr></thead>
           <tbody id="cmdBody"></tbody>
         </table>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast">Gateway ready</div>
+  <div class="footer-bar">
+    <div id="toast">Gateway 已就緒</div>
+    <div>
+      <a id="deviceDirectLink" href="#" target="_blank" style="display:none">開啟設備原生頁面 →</a>
+    </div>
+  </div>
 </div>
+
 <script>
-const $=id=>document.getElementById(id);
-function fmt(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
-function shortTs(iso){return iso?iso.slice(11,19):'--';}
+const SERVICE_UUID   = '7869616f-706f-4d6f-8001-000000000001';
+const STATUS_UUID    = '7869616f-706f-4d6f-8001-000000000002';
+const COMMAND_UUID   = '7869616f-706f-4d6f-8001-000000000003';
+const RESULT_UUID    = '7869616f-706f-4d6f-8001-000000000004';
+const WIFI_PROV_UUID = '7869616f-706f-4d6f-8001-000000000005';
+
+const $ = id => document.getElementById(id);
+const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+let lanOnline = false;
+let currentHost = '';
+let liveActive = false;
+let lastBlobUrl = null;
+let activeTab = 'events';
+
+// Optional Web Bluetooth state (works natively on http://127.0.0.1:8800/)
+let bleDevice = null;
+let bleCmdChar = null;
+let bleWifiChar = null;
+let bleConnected = false;
+
+function fmt(s){
+  const v = Math.max(0, Number(s) || 0);
+  const m = Math.floor(v / 60), r = v % 60;
+  return String(m).padStart(2,'0') + ':' + String(r).padStart(2,'0');
+}
+function shortTs(iso){ return iso ? iso.slice(11,19) : '--'; }
+function setToast(msg){ $('toast').textContent = msg; }
+
+function updateTransportBadges(){
+  $('ctrlModePill').textContent = lanOnline ? 'LAN 連線' : (bleConnected ? 'BLE 備援' : '離線');
+  $('ctrlModePill').className = 'pill ' + (lanOnline ? 'ok' : (bleConnected ? 'blue' : 'red'));
+  $('wifiChanPill').textContent = bleConnected ? 'BLE 5.0 通道' : (lanOnline ? 'LAN 代理通道' : '請連 LAN 或 BLE');
+  $('wifiChanPill').className = 'pill ' + (bleConnected ? 'blue' : (lanOnline ? 'ok' : 'amber'));
+}
+
+function switchTab(tab){
+  activeTab = tab;
+  $('tabEvents').classList.toggle('active', tab === 'events');
+  $('tabCommands').classList.toggle('active', tab === 'commands');
+  $('panelEvents').style.display = tab === 'events' ? 'block' : 'none';
+  $('panelCommands').style.display = tab === 'commands' ? 'block' : 'none';
+}
 
 function renderChart(days){
-  const box=$('chart');
-  box.innerHTML='';
-  let total=0;
-  let maxVal=1;
-  days.forEach(d=>{
-    const v=Math.max(d.focus_completed,d.max_done);
-    total+=d.focus_completed;
-    if(v>maxVal)maxVal=v;
+  const box = $('chart');
+  box.innerHTML = '';
+  let total = 0, maxVal = 1;
+  days.forEach(d => {
+    const v = Math.max(d.focus_completed || 0, d.max_done || 0);
+    total += (d.focus_completed || 0);
+    if (v > maxVal) maxVal = v;
   });
-  $('weekTotal').textContent=total+' completed (7d)';
-  days.forEach(d=>{
-    const v=Math.max(d.focus_completed,d.max_done);
-    const pct=Math.max(6,Math.round((v/maxVal)*100));
-    const col=document.createElement('div');
-    col.className='bar-col';
-    col.title=d.date+': completed='+d.focus_completed+', max_done='+d.max_done+', events='+d.total_events;
-    col.innerHTML=`<div class="bar-val">${v}</div><div class="bar" style="height:${pct}%"></div><div class="bar-lbl">${d.date.slice(5)}</div>`;
+  $('weekTotal').textContent = total + ' 次完成（近 7 天）';
+  days.forEach(d => {
+    const v = Math.max(d.focus_completed || 0, d.max_done || 0);
+    const pct = Math.max(7, Math.round((v / maxVal) * 100));
+    const col = document.createElement('div');
+    col.className = 'bar-col';
+    col.title = `${d.date}: 完成=${d.focus_completed}, max_done=${d.max_done}, 事件=${d.total_events}`;
+    col.innerHTML = `<div class="bar-val">${v}</div><div class="bar" style="height:${pct}%"></div><div class="bar-lbl">${d.date.slice(5)}</div>`;
     box.appendChild(col);
   });
 }
 
-async function loadOverview(){
-  try{
-    const res=await fetch('/api/overview',{cache:'no-store'});
-    const d=await res.json();
-    const dev=d.devices&&d.devices[0];
-    if(dev){
-      if(!$('hostInput').value)$('hostInput').value=dev.host;
-      $('devPill').textContent=dev.online?'ONLINE':'OFFLINE';
-      $('devPill').className='pill '+(dev.online?'ok':'red');
-      const link=$('deviceUiLink');
-      link.href='http://'+dev.host+'/';
-      link.style.display='inline';
-      const st=dev.status;
-      if(st){
-        $('mode').textContent=st.mode+' · '+(st.running?'RUN':'PAUSE');
-        $('timer').textContent=fmt(st.remaining||0);
-        $('subLine').textContent='Host: '+dev.host+' · Screen: '+st.ui_screen;
-        $('done').textContent=st.done;
-        $('mic').textContent=st.mic;
-        $('rssi').textContent=(st.wifi?st.wifi.rssi:'--')+' dBm';
-        $('bright').textContent=st.brightness+'%';
-        $('ntpLine').textContent='NTP: '+(st.wifi&&st.wifi.ntp_synced?st.wifi.time:'--');
-      }
-    }
+function renderApList(aps){
+  const box = $('apList');
+  box.innerHTML = '';
+  if (!aps || !aps.length){
+    box.innerHTML = '<div class="muted" style="padding:6px">未掃描到 2.4 GHz 熱點</div>';
+    return;
+  }
+  aps.forEach(ap => {
+    const b = document.createElement('button');
+    b.className = 'ap-item';
+    b.type = 'button';
+    const l = document.createElement('span');
+    l.textContent = (ap.o ? '🔓 ' : '🔒 ') + ap.s;
+    const r = document.createElement('span');
+    r.className = 'ap-meta';
+    r.textContent = `${ap.r} dBm · Ch ${ap.c}`;
+    b.appendChild(l);
+    b.appendChild(r);
+    b.onclick = () => {
+      $('wifiSsid').value = ap.s;
+      $('wifiPass').focus();
+      setToast('已選擇熱點 ' + ap.s + '，請輸入密碼後按「儲存至 NVS 並立即連線」');
+    };
+    box.appendChild(b);
+  });
+}
 
-    if(d.companion){
-      $('compPill').textContent=d.companion.state;
-      const cls={thinking:'blue',working:'amber',done:'ok',error:'red'}[d.companion.state]||'';
-      $('compPill').className='pill '+cls;
-      $('compMeta').textContent='Last banner: "'+d.companion.message+'" at '+shortTs(d.companion.updated_utc)+' UTC';
-    }
+function applyStatusPayload(st, hostLabel, sourceMode){
+  if (!st) return;
+  $('mode').textContent = `${st.mode} · ${st.running ? 'RUN' : 'PAUSE'}`;
+  $('timer').textContent = fmt(st.remaining);
+  $('subLine').textContent = `${sourceMode} · Host: ${hostLabel || '--'} · Screen: ${st.ui_screen || '--'}`;
+  $('done').textContent = st.done ?? '-';
+  $('focusMin').textContent = (st.focus_minutes ?? '-') + 'm';
+  $('bright').textContent = (st.brightness ?? '-') + '%';
+  $('mic').textContent = st.mic || '-';
+  const w = st.wifi || {};
+  $('rssi').textContent = (w.rssi !== undefined && w.rssi !== null) ? `${w.rssi} dBm` : '--';
+  const cam = st.camera || {};
+  const tempVal = cam.temp_c ?? st.temp_c;
+  $('tempC').textContent = (tempVal !== undefined && tempVal !== null) ? `${Number(tempVal).toFixed(1)}°C` : (w.channel ? `Ch ${w.channel}` : '--');
 
-    renderChart(d.daily_stats||[]);
+  $('netChip').textContent = w.connected ? `Wi-Fi: ${w.ssid || 'OK'} (${w.rssi} dBm · Ch ${w.channel || '-'})` : 'Wi-Fi: 未連線';
+  $('netChip').className = 'pill ' + (w.connected ? 'ok' : 'amber');
+  $('ntpChip').textContent = 'NTP: ' + (w.ntp_synced && w.time ? w.time : '--');
+  $('wifiDetail').textContent = `SSID: ${w.ssid || '--'} · IP: ${w.ip || hostLabel || '--'} · 來源: ${w.cred_source || '--'}`;
+  $('netCheckInfo').textContent = '外網: ' + (w.net_check_detail || (w.net_ok ? 'OK' : '未測試'));
 
-    const evs=d.recent_events||[];
-    $('evCount').textContent=evs.length;
-    $('evBody').innerHTML=evs.map(e=>`<tr><td>${shortTs(e.received_utc)}</td><td><b>${e.event}</b></td><td>${e.mode||'-'}</td><td>${e.done??'-'}</td><td>${e.source}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No events recorded yet</td></tr>';
-
-    const cmds=d.recent_commands||[];
-    $('cmdCount').textContent=cmds.length;
-    $('cmdBody').innerHTML=cmds.map(c=>`<tr><td>${shortTs(c.created_utc)}</td><td><b>${c.action}</b></td><td>${c.text||'-'}</td><td>${c.ok?'OK':'ERR'} (${c.reason})</td><td>${c.source}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No commands sent yet</td></tr>';
-  }catch(e){
-    $('toast').textContent='Gateway refresh error';
+  if (cam.streaming){
+    $('camPill').textContent = `LIVE ${cam.stream_fps || ''} FPS · ${cam.stream_remaining_s || 0}s`;
+    $('camPill').className = 'pill ok';
+  } else if (!liveActive){
+    $('camPill').textContent = lanOnline ? '鏡頭就緒' : '需 LAN 連線';
+    $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
   }
 }
 
-async function sendCmd(action,text){
-  $('toast').textContent='Dispatching '+action+'...';
-  const res=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,text:text||'',source:'gateway-ui'})});
-  const d=await res.json();
-  $('toast').textContent=action+': '+(d.ok?(d.applied?'applied':d.reason):('rejected ('+d.reason+')'));
-  loadOverview();
+async function loadOverview(){
+  try{
+    const res = await fetch('/api/overview', { cache: 'no-store' });
+    const d = await res.json();
+    const dev = d.devices && d.devices[0];
+    if (dev){
+      currentHost = dev.host || '';
+      lanOnline = !!dev.online;
+      if (!$('hostInput').value) $('hostInput').value = currentHost;
+      $('lanPill').textContent = lanOnline ? `LAN ONLINE (${currentHost})` : `LAN OFFLINE (${currentHost})`;
+      $('lanPill').className = 'pill ' + (lanOnline ? 'ok' : 'red');
+      const link = $('deviceDirectLink');
+      if (currentHost){
+        link.href = 'http://' + currentHost + '/';
+        link.style.display = 'inline';
+      }
+      if (dev.status){
+        applyStatusPayload(dev.status, currentHost, 'LAN');
+      }
+    }
+    updateTransportBadges();
+
+    if (d.companion){
+      $('compPill').textContent = d.companion.state;
+      const cls = { thinking:'blue', working:'amber', done:'ok', error:'red' }[d.companion.state] || '';
+      $('compPill').className = 'pill ' + cls;
+      $('lcdPreview').textContent = d.companion.message || 'Ready';
+      $('compTime').textContent = shortTs(d.companion.updated_utc) + ' UTC';
+    }
+
+    renderChart(d.daily_stats || []);
+
+    const evs = d.recent_events || [];
+    $('evCount').textContent = `(${evs.length})`;
+    $('evBody').innerHTML = evs.map(e =>
+      `<tr><td>${shortTs(e.received_utc)}</td><td><b>${e.event}</b></td><td>${e.mode||'-'}</td><td>${e.done??'-'}</td><td>${e.source}</td></tr>`
+    ).join('') || '<tr><td colspan="5" class="muted">尚無事件紀錄</td></tr>';
+
+    const cmds = d.recent_commands || [];
+    $('cmdCount').textContent = `(${cmds.length})`;
+    $('cmdBody').innerHTML = cmds.map(c =>
+      `<tr><td>${shortTs(c.created_utc)}</td><td><b>${c.action}</b></td><td class="text-col" title="${(c.text||'').replace(/"/g,'&quot;')}">${c.text||'-'}</td><td>${c.ok?'OK':'ERR'} (${c.reason})</td><td>${c.source}</td></tr>`
+    ).join('') || '<tr><td colspan="5" class="muted">尚無指令紀錄</td></tr>';
+  }catch(_){
+    setToast('Gateway 同步失敗，請確認 gateway/server.py 仍在執行');
+  }
+}
+
+async function dispatchAction(action, text){
+  if (lanOnline){
+    setToast('正在發送 ' + action + '...');
+    const res = await fetch('/api/command', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ action, text: text || '', source:'control-room' })
+    });
+    const d = await res.json();
+    setToast(`${action}: ${d.ok ? (d.applied ? '已套用' : d.reason) : ('拒絕 · ' + d.reason)}`);
+    loadOverview();
+    return;
+  }
+  if (bleConnected && bleCmdChar){
+    const raw = (action === 'SHOW_MESSAGE' && text) ? `${action} ${text}` : action;
+    await bleCmdChar.writeValue(enc.encode(raw));
+    setToast('BLE 已發送：' + raw);
+    return;
+  }
+  setToast('目前 LAN 與 BLE 皆未連線，無法發送指令');
 }
 
 function sendMsg(){
-  const t=$('msgInput').value.trim();
-  if(!t){$('toast').textContent='Enter message text first';return;}
-  sendCmd('SHOW_MESSAGE',t);
+  const t = $('msgInput').value.trim();
+  if (!t){ setToast('請先輸入英文／ASCII 訊息'); return; }
+  dispatchAction('SHOW_MESSAGE', t);
 }
 
 async function setCompanion(state){
-  const task=$('taskInput').value.trim();
-  $('toast').textContent='Pushing companion state: '+state+'...';
-  const res=await fetch('/api/companion/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state,task,push:true,source:'gateway-ui'})});
-  const d=await res.json();
-  $('toast').textContent=d.ok?('Pushed "'+d.companion.message+'" to XIAO'):('Error: '+d.reason);
+  const task = $('taskInput').value.trim();
+  setToast('正在推播狀態：' + state + '...');
+  const res = await fetch('/api/companion/state', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ state, task, push: true, source:'control-room' })
+  });
+  const d = await res.json();
+  if (d.ok){
+    setToast('已推播圓屏：「' + d.companion.message + '」');
+  } else {
+    setToast('推播失敗：' + (d.reason || 'unknown'));
+  }
   loadOverview();
 }
 
-async function registerDevice(){
-  const host=$('hostInput').value.trim();
-  if(!host)return;
-  $('toast').textContent='Binding '+host+'...';
-  const res=await fetch('/api/devices/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})});
-  const d=await res.json();
-  $('toast').textContent='Bound '+host+' ('+(d.online?'online':'offline')+')';
+async function registerDevice(explicitHost){
+  const host = (explicitHost || $('hostInput').value).trim();
+  if (!host) return;
+  $('hostInput').value = host;
+  setToast('正在綁定 XIAO IP: ' + host + '...');
+  const res = await fetch('/api/devices/register', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ host })
+  });
+  const d = await res.json();
+  setToast(`已綁定 ${host}（${d.online ? '在線' : '離線'}）`);
   loadOverview();
 }
 
 async function refreshNow(){
-  await fetch('/api/poll',{method:'POST'});
-  loadOverview();
+  setToast('正在輪詢設備狀態...');
+  await fetch('/api/poll', { method:'POST' });
+  await loadOverview();
+  setToast('狀態已更新');
+}
+
+/* CAMERA (Proxied through Gateway -> 100% immune to FlClash proxy!) */
+function toggleLive(){
+  if (liveActive){ stopLive(); } else { startLive(); }
+}
+
+function startLive(){
+  if (!lanOnline){ setToast('相機需要 XIAO 連上 LAN Wi-Fi'); return; }
+  const sel = $('camSize').value;
+  const streamSize = (sel === 'VGA') ? 'VGA' : 'QVGA';
+  liveActive = true;
+  $('btnLive').textContent = '停止 Live';
+  $('btnLive').className = 'compact warn';
+  $('btnSnap').disabled = true;
+  $('btnSave').disabled = true;
+  $('camPill').textContent = 'LIVE 啟動中...';
+  $('camPill').className = 'pill blue';
+  $('camPlaceholder').style.display = 'none';
+  const img = $('camImg');
+  img.style.display = 'block';
+  img.src = `/api/camera/stream?size=${streamSize}&t=${Date.now()}`;
+  $('camMetaText').textContent = `即時串流 ${streamSize}（經本地 Gateway 免代理轉發 · 60 秒自動停止）`;
+  setToast('已啟動 OV2640 即時串流 (' + streamSize + ')');
+}
+
+async function stopLive(){
+  liveActive = false;
+  const img = $('camImg');
+  img.removeAttribute('src');
+  img.style.display = 'none';
+  $('camPlaceholder').style.display = 'block';
+  $('btnLive').textContent = '開始 Live';
+  $('btnLive').className = 'compact blue';
+  $('btnSnap').disabled = false;
+  $('camPill').textContent = lanOnline ? '鏡頭就緒' : '待機中';
+  $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
+  $('camMetaText').textContent = '已停止串流並釋放鏡頭';
+  try{ await fetch('/api/camera/stream/stop', { method:'POST' }); }catch(_){}
+  setToast('已停止即時串流');
+}
+
+async function takePhoto(){
+  if (!lanOnline){ setToast('拍照需要 XIAO 連上 LAN Wi-Fi'); return; }
+  if (liveActive){ await stopLive(); }
+  const size = $('camSize').value;
+  $('btnSnap').disabled = true;
+  $('camPill').textContent = '拍攝中...';
+  $('camPill').className = 'pill amber';
+  $('camMetaText').textContent = `正在擷取 ${size} JPEG...`;
+  try{
+    const res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
+    if (!res.ok){
+      let msg = 'HTTP ' + res.status;
+      try{ const e = await res.json(); msg = e.reason || msg; }catch(_){}
+      $('camMetaText').textContent = '拍照失敗：' + msg;
+      $('camPill').textContent = '失敗';
+      $('camPill').className = 'pill red';
+      setToast('拍照失敗：' + msg);
+      return;
+    }
+    const blob = await res.blob();
+    if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+    lastBlobUrl = URL.createObjectURL(blob);
+    $('camPlaceholder').style.display = 'none';
+    const img = $('camImg');
+    img.src = lastBlobUrl;
+    img.style.display = 'block';
+    const w = res.headers.get('X-Camera-Width') || '?';
+    const h = res.headers.get('X-Camera-Height') || '?';
+    const ms = res.headers.get('X-Camera-Capture-Ms') || '?';
+    const tc = res.headers.get('X-Camera-Temp-C') || '--';
+    const kb = (blob.size / 1024).toFixed(1);
+    $('camMetaText').textContent = `${w}×${h} · ${kb} KB · ${ms} ms · ${tc}°C（已自動釋放鏡頭）`;
+    $('camPill').textContent = '拍攝完成';
+    $('camPill').className = 'pill ok';
+    $('btnSave').disabled = false;
+    setToast(`已拍下 ${w}×${h} 照片 (${kb} KB)`);
+  }catch(e){
+    $('camMetaText').textContent = '拍照連線錯誤';
+    setToast('拍照請求失敗');
+  }finally{
+    $('btnSnap').disabled = false;
+  }
+}
+
+function savePhoto(){
+  if (!lastBlobUrl) return;
+  const a = document.createElement('a');
+  a.href = lastBlobUrl;
+  a.download = 'xiao-' + Date.now() + '.jpg';
+  a.click();
+}
+
+/* WI-FI PROVISIONING (Auto-supports BLE 5.0 or LAN proxy!) */
+function togglePass(){
+  const el = $('wifiPass');
+  el.type = el.type === 'password' ? 'text' : 'password';
+}
+
+async function scanWifi(){
+  if (bleConnected && bleWifiChar){
+    setToast('正在透過 BLE 掃描周邊 2.4 GHz Wi-Fi...');
+    await bleWifiChar.writeValue(enc.encode('SCAN'));
+    return;
+  }
+  if (!lanOnline){ setToast('請先連上 LAN 或點擊右上角「藍牙 BLE」'); return; }
+  setToast('正在掃描周邊 2.4 GHz Wi-Fi...');
+  try{
+    const r = await fetch('/api/wifi/scan', { method:'POST' });
+    const d = await r.json();
+    if (!d.ok){ setToast('掃描失敗：' + (d.reason || 'busy')); return; }
+    const before = d.seq || 0;
+    for (let i = 0; i < 14; i++){
+      await new Promise(ok => setTimeout(ok, 450));
+      const gr = await fetch('/api/wifi/scan', { cache:'no-store' });
+      const gd = await gr.json();
+      if (!gd.scanning && (gd.seq !== before || i > 8)){
+        renderApList(gd.aps || []);
+        setToast(`掃描完成：找到 ${(gd.aps || []).length} 個 2.4 GHz 熱點`);
+        return;
+      }
+    }
+    setToast('Wi-Fi 掃描逾時');
+  }catch(_){
+    setToast('Wi-Fi 掃描失敗');
+  }
+}
+
+async function saveWifi(){
+  const ssid = $('wifiSsid').value.trim();
+  const password = $('wifiPass').value;
+  if (!ssid){ setToast('請先點選或輸入 Wi-Fi 名稱 (SSID)'); return; }
+  if (password.length > 0 && password.length < 8){ setToast('WPA2 密碼需至少 8 字元（開放熱點請留空）'); return; }
+
+  if (bleConnected && bleWifiChar){
+    setToast('正在透過 BLE 寫入 NVS 並連線 ' + ssid + '...');
+    await bleWifiChar.writeValue(enc.encode('SET\n' + ssid + '\n' + password));
+    $('wifiPass').value = '';
+    return;
+  }
+  if (!lanOnline){ setToast('請先連上 LAN 或藍牙 BLE'); return; }
+  setToast('正在寫入 NVS 並切換 Wi-Fi 至 ' + ssid + '...');
+  try{
+    const r = await fetch('/api/wifi/connect', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ ssid, password })
+    });
+    const d = await r.json();
+    $('wifiPass').value = '';
+    setToast(d.ok ? `已儲存！XIAO 正切換到 ${ssid}（若 IP 變更請在右上角綁定新 IP）` : ('設定失敗：' + (d.reason || 'err')));
+  }catch(_){
+    setToast('已送出切換指令，請稍候查看圓屏新 IP');
+  }
+}
+
+async function clearWifi(){
+  if (bleConnected && bleWifiChar){
+    setToast('正在透過 BLE 清除 NVS Wi-Fi...');
+    await bleWifiChar.writeValue(enc.encode('CLEAR'));
+    return;
+  }
+  if (!lanOnline){ setToast('請先連上 LAN 或藍牙 BLE'); return; }
+  setToast('正在清除 NVS Wi-Fi 憑據...');
+  try{
+    const r = await fetch('/api/wifi/clear', { method:'POST' });
+    const d = await r.json();
+    setToast(d.ok ? '已清除 NVS 憑據，恢復預設設定' : '清除失敗');
+  }catch(_){
+    setToast('已送出清除指令');
+  }
+}
+
+async function runNetCheck(){
+  if (!lanOnline){ setToast('測試外網需要 LAN 連線'); return; }
+  setToast('正在測試外網連通性 (DNS + TCP)...');
+  try{
+    const r = await fetch('/api/wifi/netcheck', { method:'POST' });
+    const d = await r.json();
+    $('netCheckInfo').textContent = '外網: ' + (d.ok ? 'OK ' : 'FAIL ') + (d.detail || '');
+    setToast('外網測試：' + (d.ok ? '正常 ' : '失敗 ') + (d.detail || ''));
+    loadOverview();
+  }catch(_){
+    setToast('外網測試失敗');
+  }
+}
+
+/* WEB BLUETOOTH (BLE 5.0) — Works directly on http://127.0.0.1:8800/ */
+async function toggleBle(){
+  if (bleConnected && bleDevice && bleDevice.gatt && bleDevice.gatt.connected){
+    bleDevice.gatt.disconnect();
+    return;
+  }
+  if (!navigator.bluetooth){
+    setToast('此瀏覽器不支援 Web Bluetooth（請使用桌面 Chrome / Edge）');
+    return;
+  }
+  try{
+    setToast('正在搜尋附近的 XIAO-Pomodoro (BLE 5.0)...');
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'XIAO-Pomodoro' }, { services: [SERVICE_UUID] }],
+      optionalServices: [SERVICE_UUID],
+    });
+    bleDevice.addEventListener('gattserverdisconnected', () => {
+      bleConnected = false;
+      bleCmdChar = null;
+      bleWifiChar = null;
+      $('blePill').textContent = 'BLE 未連線';
+      $('blePill').className = 'pill';
+      $('btnBle').textContent = '藍牙 BLE';
+      $('btnBle').className = 'compact blue';
+      updateTransportBadges();
+      setToast('BLE 已中斷連線');
+    });
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const statusChar = await service.getCharacteristic(STATUS_UUID);
+    bleCmdChar = await service.getCharacteristic(COMMAND_UUID);
+    const resultChar = await service.getCharacteristic(RESULT_UUID);
+    try{
+      bleWifiChar = await service.getCharacteristic(WIFI_PROV_UUID);
+      bleWifiChar.addEventListener('characteristicvaluechanged', e => {
+        try{
+          const msg = JSON.parse(dec.decode(e.target.value));
+          if (msg.t === 'scan'){
+            renderApList(msg.aps || []);
+            setToast(`BLE 掃描完成：找到 ${(msg.aps || []).length} 個 2.4 GHz 熱點`);
+          } else if (msg.t === 'cfg'){
+            setToast((msg.ok ? 'BLE 配網成功：' : 'BLE 配網失敗：') + msg.msg);
+          }
+        }catch(_){}
+      });
+      await bleWifiChar.startNotifications();
+    }catch(_){ bleWifiChar = null; }
+
+    statusChar.addEventListener('characteristicvaluechanged', e => {
+      try{
+        const b = JSON.parse(dec.decode(e.target.value));
+        if (!lanOnline){
+          applyStatusPayload({
+            mode: b.m, running: !!b.r, remaining: b.rem, done: b.d,
+            focus_minutes: b.f, brightness: b.b, mic: b.mic, ui_screen: b.sc,
+            wifi: { connected: !!b.w, rssi: b.rssi, ip: b.ip, cred_source: b.src, ntp_synced: !!b.t && b.t !== '--', time: b.t }
+          }, b.ip || 'BLE', 'BLE 5.0');
+        }
+        // Auto-bind newly acquired LAN IP into Gateway!
+        if (b.w && b.ip && b.ip !== '--' && b.ip !== currentHost){
+          registerDevice(b.ip);
+        }
+      }catch(_){}
+    });
+    await statusChar.startNotifications();
+
+    resultChar.addEventListener('characteristicvaluechanged', e => {
+      try{
+        const r = JSON.parse(dec.decode(e.target.value));
+        setToast(r.ok ? ('BLE OK: ' + r.reason) : ('BLE 拒絕: ' + r.reason));
+      }catch(_){}
+    });
+    await resultChar.startNotifications();
+
+    bleConnected = true;
+    $('blePill').textContent = 'BLE 5.0 已連線';
+    $('blePill').className = 'pill blue';
+    $('btnBle').textContent = '中斷 BLE';
+    $('btnBle').className = 'compact warn';
+    updateTransportBadges();
+    setToast('已透過 BLE 5.0 連線至 XIAO-Pomodoro');
+  }catch(e){
+    setToast('BLE 連線取消或失敗：' + e.message);
+  }
 }
 
 loadOverview();
-setInterval(loadOverview,2000);
+setInterval(loadOverview, 2000);
 </script>
 </body>
 </html>

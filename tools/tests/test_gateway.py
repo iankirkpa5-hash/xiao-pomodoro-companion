@@ -51,6 +51,30 @@ class FakeXiaoClient:
             self.status_payload["running"] = True
         return {"ok": True, "applied": True, "http_status": 200, "reason": "applied"}
 
+    def proxy_request(self, host, method, path, body=None, timeout_s=None, extra_header_names=()):
+        self.commands.append({"host": host, "method": method, "path": path, "body": body})
+        if path.startswith("/api/camera/snapshot"):
+            return (
+                200,
+                "image/jpeg",
+                b"\xff\xd8\xff\xe0FAKEJPEG\xff\xd9",
+                {"X-Camera-Width": "320", "X-Camera-Height": "240", "X-Camera-Temp-C": "45.2"},
+            )
+        if path == "/api/wifi/scan" and method == "GET":
+            return (
+                200,
+                "application/json",
+                json.dumps({"scanning": False, "seq": 2, "aps": [{"s": "Home24", "r": -42, "c": 6, "o": False}]}).encode("utf-8"),
+                {},
+            )
+        return 200, "application/json", json.dumps({"ok": True, "path": path}).encode("utf-8"), {}
+
+    def open_camera_stream(self, host, size="QVGA", timeout_s=8.0):
+        class _FakeStream(io.BytesIO):
+            headers = {"Content-Type": "multipart/x-mixed-replace; boundary=xiaoframe"}
+
+        return _FakeStream(b"--xiaoframe\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xd9\r\n")
+
 
 class DeviceClientUnitTests(unittest.TestCase):
     def test_validate_allowlisted_commands(self):
@@ -277,6 +301,36 @@ class GatewayServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertIn("warn", err_buf.getvalue())
+
+    def test_camera_and_wifi_proxy_endpoints(self):
+        with self.opener.open(self.base_url + "/api/camera/snapshot?size=QVGA", timeout=3.0) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
+            self.assertEqual(resp.headers.get("X-Camera-Width"), "320")
+            self.assertTrue(resp.read().startswith(b"\xff\xd8"))
+
+        with self.opener.open(self.base_url + "/api/camera/stream?size=QVGA", timeout=3.0) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("multipart/x-mixed-replace", resp.headers.get("Content-Type", ""))
+            self.assertIn(b"--xiaoframe", resp.read())
+
+        code, res = self._post("/api/camera/stream/stop")
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+
+        code, res = self._post("/api/wifi/scan")
+        self.assertEqual(code, 200)
+        code_g, raw_g = self._get("/api/wifi/scan")
+        self.assertEqual(code_g, 200)
+        self.assertEqual(json.loads(raw_g)["aps"][0]["s"], "Home24")
+
+        code_c, res_c = self._post("/api/wifi/connect", {"ssid": "Home24", "password": "password123"})
+        self.assertEqual(code_c, 200)
+        self.assertTrue(res_c["ok"])
+
+        code_n, res_n = self._post("/api/wifi/netcheck")
+        self.assertEqual(code_n, 200)
+        self.assertTrue(res_n["ok"])
 
 
 if __name__ == "__main__":

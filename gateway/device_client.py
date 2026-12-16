@@ -136,3 +136,37 @@ class XiaoDeviceClient:
                 "http_status": 502,
                 "reason": f"unreachable: {exc}",
             }
+
+    def proxy_request(self, host, method, path, body=None, timeout_s=None, extra_header_names=()):
+        """Forward a proxy-free HTTP request to XIAO and return raw status/type/bytes/headers."""
+        url = f"http://{host}{path}"
+        headers = {}
+        data = None
+        if body is not None:
+            data = body if isinstance(body, (bytes, bytearray)) else json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = Request(url, data=data, headers=headers, method=method)
+        effective_timeout = timeout_s if timeout_s is not None else self.timeout_s
+        try:
+            with self._opener.open(req, timeout=effective_timeout) as resp:
+                raw = resp.read()
+                ctype = resp.headers.get("Content-Type", "application/json; charset=utf-8")
+                forwarded = {
+                    name: resp.headers.get(name)
+                    for name in extra_header_names
+                    if resp.headers.get(name) is not None
+                }
+                return resp.status, ctype, raw, forwarded
+        except HTTPError as he:
+            raw = he.read()
+            ctype = he.headers.get("Content-Type", "application/json; charset=utf-8") if he.headers else "application/json; charset=utf-8"
+            return he.code, ctype, raw, {}
+        except (URLError, TimeoutError, OSError) as exc:
+            err = json.dumps({"ok": False, "reason": f"unreachable: {exc}"}).encode("utf-8")
+            return 502, "application/json; charset=utf-8", err, {}
+
+    def open_camera_stream(self, host, size="QVGA", timeout_s=8.0):
+        """Open proxy-free MJPEG stream on XIAO Port 81."""
+        safe_size = "VGA" if str(size).upper() == "VGA" else "QVGA"
+        url = f"http://{host}:81/stream?size={safe_size}"
+        return self._opener.open(url, timeout=timeout_s)

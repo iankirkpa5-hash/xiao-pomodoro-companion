@@ -75,6 +75,24 @@ class GatewayRuntime:
             self._poll_thread.join(timeout=2.0)
             self._poll_thread = None
 
+    def get_default_host(self, device_id=None):
+        dev = self.db.get_device(device_id or self.default_device_id)
+        return dev["host"] if dev else None
+
+    def proxy_device_http(self, method, path, body=None, device_id=None, timeout_s=None, extra_header_names=()):
+        host = self.get_default_host(device_id)
+        if not host:
+            raw = json.dumps({"ok": False, "reason": "device_not_found"}).encode("utf-8")
+            return 404, "application/json; charset=utf-8", raw, {}
+        return self.client.proxy_request(
+            host,
+            method,
+            path,
+            body=body,
+            timeout_s=timeout_s,
+            extra_header_names=extra_header_names,
+        )
+
     def dispatch_command(self, device_id, action, text="", source="gateway"):
         dev = self.db.get_device(device_id)
         if dev is None:
@@ -142,6 +160,18 @@ def make_handler(runtime, quiet=False):
         def log_message(self, fmt, *args):
             if not quiet:
                 super().log_message(fmt, *args)
+
+        def _send_raw(self, code, content_type, raw_bytes, extra_headers=None):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, str(v))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
 
         def _send_json(self, code, obj):
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -231,6 +261,65 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "events": runtime.db.recent_events(limit=limit)})
                 return
 
+            if path == "/api/wifi/scan":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("GET", "/api/wifi/scan", timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/camera/snapshot":
+                size = str(qs.get("size", ["QVGA"])[0]).upper()
+                if size not in ("QVGA", "VGA", "SVGA", "UXGA"):
+                    size = "QVGA"
+                code, ctype, raw, hdrs = runtime.proxy_device_http(
+                    "GET",
+                    f"/api/camera/snapshot?size={size}",
+                    timeout_s=10.0,
+                    extra_header_names=(
+                        "X-Camera-Width",
+                        "X-Camera-Height",
+                        "X-Camera-Capture-Ms",
+                        "X-Camera-Temp-C",
+                    ),
+                )
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/camera/stream":
+                size = str(qs.get("size", ["QVGA"])[0]).upper()
+                host = runtime.get_default_host()
+                if not host:
+                    self._send_json(404, {"ok": False, "reason": "device_not_found"})
+                    return
+                try:
+                    upstream = runtime.client.open_camera_stream(host, size=size, timeout_s=8.0)
+                except Exception as exc:
+                    self._send_json(502, {"ok": False, "reason": f"stream_error: {exc}"})
+                    return
+                try:
+                    ctype = upstream.headers.get(
+                        "Content-Type", "multipart/x-mixed-replace; boundary=xiaoframe"
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    while True:
+                        chunk = upstream.read(4096)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    try:
+                        upstream.close()
+                    except Exception:
+                        pass
+                return
+
             self._send_json(404, {"ok": False, "reason": "not_found"})
 
         def do_POST(self):
@@ -242,9 +331,41 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "results": res})
                 return
 
+            if path == "/api/camera/stream/stop":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/wifi/scan":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/wifi/scan", timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/wifi/clear":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/wifi/clear", timeout_s=5.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/wifi/netcheck":
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", "/api/wifi/netcheck", timeout_s=10.0)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
             body, err = self._read_json_body()
             if err is not None:
                 self._send_json(400, {"ok": False, "reason": err})
+                return
+
+            if path == "/api/wifi/connect":
+                ssid = str(body.get("ssid") or "").strip()
+                password = str(body.get("password") or "")
+                code, ctype, raw, hdrs = runtime.proxy_device_http(
+                    "POST",
+                    "/api/wifi/connect",
+                    body={"ssid": ssid, "password": password},
+                    timeout_s=5.0,
+                )
+                self._send_raw(code, ctype, raw, hdrs)
                 return
 
             if path == "/api/events":
