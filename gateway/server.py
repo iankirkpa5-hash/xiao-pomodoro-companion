@@ -527,18 +527,20 @@ def make_handler(runtime, quiet=False):
                 # If a live stream is currently active, stop it cleanly before taking a still snapshot.
                 if runtime.is_stream_active():
                     runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
-                    time.sleep(1.65)
+                    time.sleep(1.55)
                 code, ctype, raw, hdrs = runtime.proxy_device_http(
                     "GET",
                     f"/api/camera/snapshot?size={size}",
                     timeout_s=10.0,
                     extra_header_names=cam_headers,
                 )
-                # Self-heal 409 (stream still closing on XIAO) or 429 (1.5s thermal cooldown).
-                if code in (409, 429):
+                # Tightly retry 409 (stream closing) or 429 (remaining cooldown) without overshooting.
+                retries = 0
+                while code in (409, 429) and retries < 4:
                     if code == 409:
                         runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
-                    time.sleep(1.7)
+                    time.sleep(0.45)
+                    retries += 1
                     code, ctype, raw, hdrs = runtime.proxy_device_http(
                         "GET",
                         f"/api/camera/snapshot?size={size}",

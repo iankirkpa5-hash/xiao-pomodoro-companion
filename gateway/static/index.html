@@ -86,6 +86,8 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 .cam-stage{flex:1;min-height:230px;background:#050b14;border:1px solid #182b44;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
 .cam-stage img{display:none;width:100%;height:100%;max-height:310px;object-fit:contain;background:#000}
 .cam-stage.flash{box-shadow:inset 0 0 0 3px #fff;transition:box-shadow .12s}
+.cam-busy-badge{display:none;position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:rgba(7,15,28,.86);border:1px solid var(--amber);color:#ffd585;font-size:12px;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap;backdrop-filter:blur(4px)}
+.cam-busy-badge.show{display:block}
 .snap-strip{display:none;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--teal);border-radius:10px;padding:7px 9px}
 .snap-strip.show{display:flex}
 .snap-thumb{width:76px;height:57px;object-fit:cover;border-radius:7px;border:1px solid #2b496e;cursor:pointer;background:#000;flex:0 0 auto}
@@ -240,6 +242,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
       </div>
       <div class="cam-stage">
         <img id="camImg" alt="XIAO OV2640 Camera">
+        <div id="camBusyBadge" class="cam-busy-badge">正在拍攝高畫質照片...</div>
         <div id="camPlaceholder" class="cam-placeholder">
           點擊上方 <b>開始 Live</b>（Port 81 即時 MJPEG，60 秒溫控保護）<br>
           或按 <b>拍一張</b> 擷取最高 UXGA 高清照片<br>
@@ -832,21 +835,27 @@ function startLive(){
   setToast('已啟動 OV2640 即時串流 (' + streamSize + ')，串流中也可直接拍一張');
 }
 
-async function stopLive(){
+async function stopLive(keepFrozenPreview){
   liveActive = false;
   liveObservedStreaming = false;
   const img = $('camImg');
-  img.removeAttribute('src');
-  img.style.display = 'none';
-  $('camPlaceholder').style.display = 'block';
+  if (!keepFrozenPreview){
+    img.removeAttribute('src');
+    img.style.display = 'none';
+    $('camPlaceholder').style.display = 'block';
+  }
   $('btnLive').textContent = '開始 Live';
   $('btnLive').className = 'compact blue';
   $('btnSnap').disabled = false;
   $('camPill').textContent = lanOnline ? '鏡頭就緒' : '待機中';
   $('camPill').className = 'pill ' + (lanOnline ? 'ok' : '');
-  $('camMetaText').textContent = '已停止串流並釋放鏡頭';
+  if (!keepFrozenPreview){
+    $('camMetaText').textContent = '已停止串流並釋放鏡頭';
+  }
   try{ await fetch('/api/camera/stream/stop', { method:'POST' }); }catch(_){}
-  setToast('已停止即時串流');
+  if (!keepFrozenPreview){
+    setToast('已停止即時串流');
+  }
 }
 
 function flashShutter(){
@@ -923,17 +932,32 @@ async function takePhoto(){
     if (grabbed) return;
   }
 
-  // High-res SVGA/UXGA while Live is active: stop stream cleanly so Gateway can capture cleanly.
+  // High-res SVGA/UXGA while Live is active: freeze last live frame on screen (no blank flash!) while switching sensor mode.
   if (liveActive){
     $('btnSnap').disabled = true;
-    $('camMetaText').textContent = `正在停止串流並切換至 ${size} 高畫質拍攝...`;
-    await stopLive();
+    try{
+      const gr = await fetch(`/api/camera/live-grab?t=${Date.now()}`, { cache:'no-store' });
+      if (gr.ok){
+        const frozenUrl = URL.createObjectURL(await gr.blob());
+        const img = $('camImg');
+        img.src = frozenUrl;
+        img.style.display = 'block';
+        $('camPlaceholder').style.display = 'none';
+      }
+    }catch(_){}
+    $('camBusyBadge').textContent = `切換 ${size} 高畫質拍攝中（鏡頭冷卻與重新對焦約 2 秒）...`;
+    $('camBusyBadge').classList.add('show');
+    $('camMetaText').textContent = `正在從 Live 切換至 ${size} 高畫質拍攝...`;
+    await stopLive(true);
+  } else {
+    $('camBusyBadge').textContent = `正在拍攝 ${size} 高畫質照片...`;
+    $('camBusyBadge').classList.add('show');
   }
 
   $('btnSnap').disabled = true;
-  $('camPill').textContent = '拍攝中...';
+  $('camPill').textContent = '高畫質拍攝中...';
   $('camPill').className = 'pill amber';
-  $('camMetaText').textContent = `正在擷取 ${size} JPEG（若剛結束串流將自動等待冷卻）...`;
+  $('camMetaText').textContent = `正在擷取 ${size} JPEG（高解析模式需重啟感測器，請稍候）...`;
   try{
     const res = await fetch(`/api/camera/snapshot?size=${encodeURIComponent(size)}&t=${Date.now()}`, { cache:'no-store' });
     if (!res.ok){
@@ -965,6 +989,7 @@ async function takePhoto(){
     $('camMetaText').textContent = '拍照連線錯誤';
     setToast('拍照請求失敗');
   }finally{
+    $('camBusyBadge').classList.remove('show');
     $('btnSnap').disabled = false;
   }
 }
