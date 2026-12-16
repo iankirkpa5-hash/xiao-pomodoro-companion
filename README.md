@@ -13,7 +13,7 @@ The project prioritizes an offline-first, rock-solid embedded workflow: Platform
 * **Wi-Fi v2.0 Status, Antenna Scan & NTP**: Non-blocking STA association with bounded exponential backoff (`2s`–`30s`), top-of-screen 4-bar signal indicator, dedicated Round Display Wi-Fi status page (`Settings -> Wi-Fi`) with live RSSI dBm, IP/Gateway, non-blocking `CST-8` NTP sync, async 2.4 GHz AP scan (via zero-initialized `esp_wifi_scan_start`), and on-demand DNS/TCP reachability check. See [2026-12-11 Wi-Fi v2.0 record](docs/experiments/2026-12-11-wifi-v2-status.md).
 * **Wi-Fi v2.1 Outbound Event Webhook**: Non-blocking FreeRTOS Core-0 background worker (`0 ms` main-loop enqueue) posting Pomodoro lifecycle events (`FOCUS_STARTED`, `FOCUS_PAUSED`, `FOCUS_COMPLETED`, `BREAK_STARTED`, `BREAK_PAUSED`, `BREAK_COMPLETED`, `DONE_CHANGED`, `STATS_CLEARED`) over HTTP/HTTPS with NVS URL storage, token masking, and a local Python receiver (`tools/webhook_receiver.py`). See [2026-12-11 Wi-Fi v2.1 record](docs/experiments/2026-12-11-wifi-v2.1-webhook.md).
 * **Wi-Fi v2.3 Limited Remote Control & LAN Web Dashboard**: Built-in `WebServer` (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) serving a mobile-friendly dark dashboard and JSON API (`GET /api/status`, `POST /api/command`). Enforces a strict 11-command allowlist with local state-machine authority (`HTTP 409 device_busy` when active local menus/views are open) and a 5-second circular `SHOW_MESSAGE` overlay. See [2026-12-11 Wi-Fi v2.3 record](docs/experiments/2026-12-11-wifi-v2.3-remote-control.md).
-* **BLE 5.0 Companion & Wi-Fi Coexistence**: Shares the 2.4 GHz U.FL antenna for zero-hotspot Bluetooth control (`XIAO-Pomodoro` GATT service with 1 Hz status notify, shared 11-command allowlist, and result notify), an on-demand 3-second BLE scanner, a Round Display `Settings -> BLE` page, and a Web Bluetooth desktop/Android monitor (`tools/ble-monitor/`). See [2026-12-16 BLE 5.0 record](docs/experiments/2026-12-16-ble-5.0-companion.md).
+* **BLE 5.0 Companion, Wi-Fi Provisioning & Coexistence**: Shares the 2.4 GHz U.FL antenna for zero-hotspot Bluetooth control (`XIAO-Pomodoro` GATT service with 1 Hz status notify, shared 11-command allowlist, and result notify), zero-reflash **BLE Wi-Fi provisioning** (2.4 GHz AP scan + NVS SSID/password persistence), an on-demand 3-second BLE scanner, a Round Display `Settings -> BLE` page, and a Web Bluetooth desktop/Android monitor (`tools/ble-monitor/`). See [2026-12-16 BLE 5.0 record](docs/experiments/2026-12-16-ble-5.0-companion.md) and [BLE Wi-Fi provisioning record](docs/experiments/2026-12-16-ble-wifi-provisioning.md).
 
 The [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) connects this project with circuits, mathematics, sound data, embedded systems, FPGA, and AI. The [Engineering Roadmap](docs/roadmap.md) tracks completed layers and future product candidates.
 
@@ -112,7 +112,7 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 * **Wi-Fi & Antenna (`v2.0`)**: Non-blocking STA connection & backoff reconnect, top-of-screen signal bars, dedicated Round Display Wi-Fi status page (IP, Gateway, RSSI dBm, channel, NTP CST clock, touch 2.4 GHz AP scan, DNS+TCP netcheck)
 * **Outbound Webhooks (`v2.1`)**: Non-blocking FreeRTOS background worker sending structured JSON Pomodoro events over HTTP/HTTPS with NVS URL override, token masking, and a local Python receiver
 * **LAN Remote Control & Web Dashboard (`v2.3`)**: Built-in mobile-friendly Web UI (`http://<IP>/`), mDNS (`http://xiao-pomodoro.local/`), JSON status/command API, strict 11-command allowlist, local state-machine guardrails, and 5-second Round Display `SHOW_MESSAGE` overlay
-* **BLE 5.0 Companion (`XIAO-Pomodoro`)**: Zero-hotspot GATT peripheral (`Status` 1 Hz notify, shared 11-command `Command` write, `Result` notify), 3-second BLE scanner, Round Display `Settings -> BLE` status page, and Web Bluetooth monitor (`tools/ble-monitor/`) coexisting with Wi-Fi on the same 2.4 GHz antenna
+* **BLE 5.0 Companion & Wi-Fi Provisioning (`XIAO-Pomodoro`)**: Zero-hotspot GATT peripheral (`Status` 1 Hz notify, shared 11-command `Command` write, `Result` notify, `Wi-Fi Provisioning` 2.4 GHz scan + NVS SSID/password write), 3-second BLE scanner, Round Display `Settings -> BLE` status page, and Web Bluetooth monitor (`tools/ble-monitor/`) coexisting with Wi-Fi on the same 2.4 GHz antenna
 
 ## Gallery
 
@@ -180,7 +180,8 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 
 Wi-Fi is strictly optional: without local credentials, the device runs completely offline with zero impact on Pomodoro, microphone, or camera features.
 
-1. Copy `src/wifi_credentials.example.h` to `src/wifi_credentials.h` (ignored by Git; never commit secrets) and set your 2.4 GHz `WIFI_SSID` and `WIFI_PASSWORD` (plus optional default `WEBHOOK_URL`).
+1. **Option A — Zero-reflash BLE Wi-Fi Provisioning (Recommended)**: Run `node tools/ble-monitor/serve.cjs`, open `http://127.0.0.1:8767` in Chrome/Edge, click **Connect XIAO (BLE)** -> **Scan 2.4 GHz Wi-Fi** -> pick your SSID, enter password, and click **Save & Connect**. Credentials are stored in ESP32 NVS (`xiao_wifi`) and passwords are never logged or readable.
+   **Option B — Compile-time fallback header**: Copy `src/wifi_credentials.example.h` to `src/wifi_credentials.h` (ignored by Git; never commit secrets) and set your default 2.4 GHz `WIFI_SSID` / `WIFI_PASSWORD` (plus optional `WEBHOOK_URL`).
 2. Build and upload the firmware. Once connected, check the IP on the Round Display (`Settings -> Wi-Fi`) or via serial CLI:
    ```powershell
    & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" tools/wifi_diag.py --port COM11 all
@@ -257,7 +258,7 @@ src/
 
 tools/
 +-- wifi_diag.py                 # USB serial CLI for Wi-Fi, BLE, scan, NTP, netcheck, webhook, remote
-+-- ble-monitor/                 # Web Bluetooth zero-hotspot Pomodoro dashboard
++-- ble-monitor/                 # Web Bluetooth zero-hotspot dashboard & BLE Wi-Fi provisioning
 +-- webhook_receiver.py          # local HTTP webhook receiver with JSONL logging
 +-- camera-monitor/              # Web Serial camera viewer & motion auto-capture
 +-- microphone-monitor/          # Web Serial microphone curve monitor & CSV export
