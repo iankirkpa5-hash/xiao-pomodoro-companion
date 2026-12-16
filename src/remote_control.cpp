@@ -74,7 +74,10 @@ button:active{transform:scale(.98)}
 button.primary{background:var(--teal);border-color:var(--teal);color:#06121c}
 button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
 .label{font-size:12px;color:var(--muted);margin:10px 0 6px}
-input[type=text],select{flex:2;min-width:120px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+input[type=text],input[type=password],select{flex:2;min-width:120px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.ap-item{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#0b1524;border:1px solid #1b2d45;padding:8px 10px;border-radius:10px;font-size:12px;color:var(--ink);cursor:pointer}
+.ap-meta{color:var(--muted);font-variant-numeric:tabular-nums}
 .cam-box{margin-top:10px;background:#0b1524;border:1px solid #1b2d45;border-radius:12px;overflow:hidden;text-align:center}
 .cam-box img{display:none;width:100%;height:auto;vertical-align:middle}
 .cam-meta{font-size:12px;color:var(--muted);padding:10px}
@@ -155,6 +158,32 @@ input[type=text],select{flex:2;min-width:120px;background:#0b1524;border:1px sol
       <div id="camMeta" class="cam-meta">Off at idle · Live capped at 60s · Auto-deinit on stop</div>
     </div>
   </div>
+
+  <div class="card">
+    <div class="top">
+      <div class="title">Wi-Fi &amp; Antenna Setup</div>
+      <div id="wifiSrcPill" class="pill">--</div>
+    </div>
+    <div id="wifiMeta" class="sub" style="margin-top:8px">IP: -- · Net: --</div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" onclick="scanWifi()">Scan 2.4G Wi-Fi</button>
+      <button onclick="runNetCheck()">Net Check</button>
+      <button class="warn" onclick="clearWifi()">Reset Default</button>
+    </div>
+    <div id="apList" class="ap-list"></div>
+    <div class="label">Wi-Fi SSID (2.4 GHz)</div>
+    <div class="row">
+      <input id="wSsid" type="text" maxlength="32" placeholder="Tap scanned Wi-Fi or type SSID">
+    </div>
+    <div class="label">Wi-Fi Password (blank for open AP, 8-63 chars for WPA2)</div>
+    <div class="row">
+      <input id="wPass" type="password" maxlength="63" placeholder="Enter Wi-Fi password">
+      <button style="flex:0 0 auto;min-width:60px" onclick="toggleWPass()">Show</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" onclick="connectWifi()">Save &amp; Connect Wi-Fi</button>
+    </div>
+  </div>
   <div id="toast" class="toast">Ready</div>
 </div>
 <script>
@@ -177,6 +206,8 @@ async function poll(){
     $('ntp').textContent=d.wifi.ntp_synced?d.wifi.time.slice(11,19):'Syncing';
     $('netPill').textContent='Wi-Fi OK · Ch '+d.wifi.channel;
     $('netPill').className='pill ok';
+    $('wifiSrcPill').textContent='Src: '+(d.wifi.cred_source||'-');
+    $('wifiMeta').textContent='IP: '+d.wifi.ip+' · GW: '+d.wifi.gateway+' · Net: '+d.wifi.net_detail;
     if(d.camera){
       if(d.camera.streaming){
         const fps=(d.camera.fps_x10/10).toFixed(1);
@@ -295,6 +326,73 @@ function savePhoto(){
   a.href=lastBlobUrl;
   a.download='xiao-'+Date.now()+'.jpg';
   a.click();
+}
+function toggleWPass(){
+  const el=$('wPass');
+  el.type=el.type==='password'?'text':'password';
+}
+function renderAps(aps){
+  const box=$('apList');
+  box.innerHTML='';
+  if(!aps||!aps.length){box.innerHTML='<div class="sub">No 2.4 GHz APs found</div>';return;}
+  aps.forEach(ap=>{
+    const b=document.createElement('button');
+    b.className='ap-item';b.type='button';
+    const l=document.createElement('span');l.textContent=(ap.o?'[Open] ':'[Lock] ')+ap.s;
+    const r=document.createElement('span');r.className='ap-meta';r.textContent=ap.r+' dBm · Ch '+ap.c;
+    b.appendChild(l);b.appendChild(r);
+    b.onclick=()=>{$('wSsid').value=ap.s;$('wPass').focus();$('toast').textContent='Selected '+ap.s;};
+    box.appendChild(b);
+  });
+}
+async function scanWifi(){
+  $('toast').textContent='Scanning 2.4 GHz Wi-Fi...';
+  try{
+    const r=await fetch('/api/wifi/scan',{method:'POST'});
+    const d=await r.json();
+    if(!d.ok){$('toast').textContent='Scan: '+(d.reason||'busy');return;}
+    const before=d.seq||0;
+    for(let i=0;i<14;i++){
+      await new Promise(ok=>setTimeout(ok,450));
+      const gr=await fetch('/api/wifi/scan',{cache:'no-store'});
+      const gd=await gr.json();
+      if(!gd.scanning&&(gd.seq!==before||i>8)){
+        renderAps(gd.aps);
+        $('toast').textContent='Found '+(gd.aps?gd.aps.length:0)+' 2.4 GHz networks';
+        return;
+      }
+    }
+    $('toast').textContent='Scan timed out';
+  }catch(e){$('toast').textContent='Scan failed';}
+}
+async function connectWifi(){
+  const ssid=$('wSsid').value.trim(),password=$('wPass').value;
+  if(!ssid){$('toast').textContent='Enter SSID first';return;}
+  if(password.length>0&&password.length<8){$('toast').textContent='WPA2 password needs 8-63 chars';return;}
+  $('toast').textContent='Saving to NVS & switching Wi-Fi...';
+  try{
+    const r=await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,password})});
+    const d=await r.json();
+    $('wPass').value='';
+    $('toast').textContent=d.ok?'Saved! Switching to '+ssid+' (check Round Display for new IP)':'Error: '+(d.reason||'failed');
+  }catch(e){$('toast').textContent='Saved / switching network';}
+}
+async function clearWifi(){
+  $('toast').textContent='Clearing NVS Wi-Fi...';
+  try{
+    const r=await fetch('/api/wifi/clear',{method:'POST'});
+    const d=await r.json();
+    $('toast').textContent=d.ok?'Cleared NVS (reverted to default)':'Clear failed';
+  }catch(e){$('toast').textContent='Cleared / reconnecting';}
+}
+async function runNetCheck(){
+  $('toast').textContent='Testing Internet (DNS + TCP)...';
+  try{
+    const r=await fetch('/api/wifi/netcheck',{method:'POST'});
+    const d=await r.json();
+    $('toast').textContent='Net Check: '+(d.ok?'OK ':'FAIL ')+(d.detail||'');
+    poll();
+  }catch(e){$('toast').textContent='Net check failed';}
 }
 poll();
 setInterval(poll,1000);
@@ -496,15 +594,15 @@ void handleStatus() {
     snprintf(iso_time, sizeof(iso_time), "null");
   }
 
-  char body[600];
+  char body[680];
   snprintf(
       body,
       sizeof(body),
       "{\"device\":\"xiao-pomodoro\",\"version\":\"%s\",\"mode\":\"%s\","
       "\"running\":%s,\"remaining\":%lu,\"session_seconds\":%lu,\"done\":%lu,"
       "\"focus_minutes\":%lu,\"brightness\":%lu,\"mic\":\"%s\",\"ui_screen\":\"%s\","
-      "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
-      "\"channel\":%ld,\"ntp_synced\":%s,\"time\":%s},"
+      "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"gateway\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
+      "\"channel\":%ld,\"cred_source\":\"%s\",\"net_detail\":\"%s\",\"ntp_synced\":%s,\"time\":%s},"
       "\"webhook\":{\"enabled\":%s,\"sent\":%lu,\"fail\":%lu},"
       "\"remote\":{\"handled\":%lu,\"rejected\":%lu},"
       "\"camera\":{\"streaming\":%s,\"fps_x10\":%u,\"remaining_s\":%lu,\"temp_c_x10\":%ld}}",
@@ -520,9 +618,12 @@ void handleStatus() {
       screen,
       ws.connected ? "true" : "false",
       ws.ip,
+      ws.gateway,
       static_cast<long>(ws.rssi_dbm),
       static_cast<unsigned>(ws.signal_bars),
       static_cast<long>(ws.channel),
+      ws.cred_source ? ws.cred_source : "none",
+      ws.net_check_detail,
       ws.ntp_synced ? "true" : "false",
       iso_time,
       wh.enabled ? "true" : "false",
@@ -656,6 +757,80 @@ void handleCameraStreamStop() {
   stream_stop_requested = true;
   sendJsonCorsHeaders();
   server.send(200, "application/json", "{\"ok\":true,\"stopping\":true}");
+}
+
+void handleWifiScanPost() {
+  const uint32_t seq = wifi_snapshot().scan_seq;
+  const bool started = wifi_start_scan();
+  char resp[96];
+  snprintf(resp, sizeof(resp), "{\"ok\":%s,\"seq\":%lu,\"reason\":\"%s\"}",
+           started ? "true" : "false",
+           static_cast<unsigned long>(seq),
+           started ? "started" : "scan_busy");
+  sendJsonCorsHeaders();
+  server.send(started ? 200 : 409, "application/json", resp);
+}
+
+void handleWifiScanGet() {
+  const WifiSnapshot &ws = wifi_snapshot();
+  char scan_json[384];
+  wifi_format_scan_json(scan_json, sizeof(scan_json));
+  char resp[448];
+  // Wrap scan_json's seq & aps with scanning flag cleanly.
+  const char *aps_pos = strstr(scan_json, "\"aps\":");
+  snprintf(resp, sizeof(resp), "{\"scanning\":%s,\"seq\":%lu,%s",
+           ws.scan_in_progress ? "true" : "false",
+           static_cast<unsigned long>(ws.scan_seq),
+           aps_pos ? aps_pos : "\"aps\":[]}");
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", resp);
+}
+
+void handleWifiConnectPost() {
+  char ssid[36] = "";
+  char pass[68] = "";
+  if (server.hasArg("plain")) {
+    const String plain = server.arg("plain");
+    if (plain.length() > 0 && plain.length() <= MAX_BODY_LEN) {
+      extractJsonStringField(plain.c_str(), "ssid", ssid, sizeof(ssid));
+      extractJsonStringField(plain.c_str(), "password", pass, sizeof(pass));
+    }
+  }
+  const size_t slen = strlen(ssid);
+  const size_t plen = strlen(pass);
+  if (slen == 0 || slen > 32) {
+    memset(pass, 0, sizeof(pass));
+    sendJsonCorsHeaders();
+    server.send(400, "application/json", "{\"ok\":false,\"reason\":\"invalid_ssid\"}");
+    return;
+  }
+  if (plen > 0 && (plen < 8 || plen > 63)) {
+    memset(pass, 0, sizeof(pass));
+    sendJsonCorsHeaders();
+    server.send(400, "application/json", "{\"ok\":false,\"reason\":\"invalid_password\"}");
+    return;
+  }
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", "{\"ok\":true,\"reason\":\"connecting\"}");
+  delay(60);
+  wifi_set_credentials(ssid, pass, nullptr, 0);
+  memset(pass, 0, sizeof(pass));
+}
+
+void handleWifiClearPost() {
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", "{\"ok\":true,\"reason\":\"cleared\"}");
+  wifi_clear_saved_credentials();
+}
+
+void handleWifiNetCheckPost() {
+  const bool ok = wifi_run_netcheck(nullptr);
+  const WifiSnapshot &ws = wifi_snapshot();
+  char resp[96];
+  snprintf(resp, sizeof(resp), "{\"ok\":%s,\"detail\":\"%s\"}",
+           ok ? "true" : "false", ws.net_check_detail);
+  sendJsonCorsHeaders();
+  server.send(200, "application/json", resp);
 }
 
 bool writeClientAll(WiFiClient &client, const uint8_t *data, size_t len) {
@@ -842,6 +1017,11 @@ void startServerIfNeeded() {
     server.on("/api/command", HTTP_POST, handleCommandPost);
     server.on("/api/camera/snapshot", HTTP_GET, handleCameraSnapshot);
     server.on("/api/camera/stream/stop", HTTP_POST, handleCameraStreamStop);
+    server.on("/api/wifi/scan", HTTP_POST, handleWifiScanPost);
+    server.on("/api/wifi/scan", HTTP_GET, handleWifiScanGet);
+    server.on("/api/wifi/connect", HTTP_POST, handleWifiConnectPost);
+    server.on("/api/wifi/clear", HTTP_POST, handleWifiClearPost);
+    server.on("/api/wifi/netcheck", HTTP_POST, handleWifiNetCheckPost);
     server.onNotFound(handleNotFound);
     server.begin();
     server_started = true;

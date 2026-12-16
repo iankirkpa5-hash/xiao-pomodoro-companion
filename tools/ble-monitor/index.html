@@ -31,7 +31,10 @@ button.teal{background:var(--teal);border-color:var(--teal);color:#06121c}
 button.green{background:var(--green);border-color:var(--green);color:#04190c}
 button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
 .label{font-size:12px;color:var(--muted);margin:10px 0 6px}
-input[type=text],input[type=password]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+input[type=text],input[type=password],select{flex:2;min-width:120px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.cam-box{margin-top:10px;background:#0b1524;border:1px solid #1b2d45;border-radius:12px;overflow:hidden;text-align:center}
+.cam-box img{display:none;width:100%;height:auto;vertical-align:middle}
+.cam-meta{font-size:12px;color:var(--muted);padding:10px}
 .ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .ap-item{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#0b1524;border:1px solid #1b2d45;padding:8px 10px;border-radius:10px;font-size:12px;color:var(--ink);cursor:pointer}
 .ap-item:hover{border-color:var(--blue)}
@@ -125,6 +128,28 @@ input[type=text],input[type=password]{flex:2;min-width:160px;background:#0b1524;
       <button class="warn cmd" onclick="sendCmd('CLEAR_STATS')" disabled>Clear Done Counter</button>
     </div>
   </div>
+
+  <div class="card">
+    <div class="top">
+      <div class="title">無線相機（連上 Wi-Fi 後即可 Live／拍照）</div>
+      <div id="camPill" class="pill">需 Wi-Fi</div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <select id="camSize" style="flex:1;min-width:110px">
+        <option value="QVGA" selected>QVGA 320x240</option>
+        <option value="VGA">VGA 640x480</option>
+        <option value="SVGA">SVGA 800x600</option>
+        <option value="UXGA">UXGA 1600x1200</option>
+      </select>
+      <button id="btnLive" class="primary camBtn" onclick="toggleLive()" disabled>Live</button>
+      <button id="btnSnap" class="camBtn" onclick="takePhoto()" disabled>Photo</button>
+      <button id="btnSave" style="flex:0 0 auto;min-width:64px" onclick="savePhoto()" disabled>Save</button>
+    </div>
+    <div class="cam-box">
+      <img id="camImg" alt="XIAO Wireless Camera">
+      <div id="camMeta" class="cam-meta">先透過上方配網連上同區網 Wi-Fi，即可於本頁即時預覽與拍照</div>
+    </div>
+  </div>
   <div id="toast" class="toast">Use Chrome / Edge on desktop or Android (no Wi-Fi hotspot needed)</div>
 </div>
 <script>
@@ -141,6 +166,9 @@ const enc = new TextEncoder();
 let bleDevice = null;
 let commandChar = null;
 let wifiProvChar = null;
+let currentWifiIp = null;
+let lastBlobUrl = null;
+let liveActive = false;
 
 function fmt(s){
   const m = Math.floor(s / 60), r = s % 60;
@@ -173,16 +201,28 @@ function renderStatus(text){
     const detail = $('wifiDetail');
     const link = $('wifiLink');
     if (d.w && d.ip && d.ip !== '--'){
+      currentWifiIp = d.ip;
       pill.textContent = 'Wi-Fi OK';
       pill.className = 'pill green';
       detail.textContent = 'IP: ' + d.ip + ' · 來源: ' + (d.src || '-');
       link.href = 'http://' + d.ip + '/';
       link.style.display = 'inline';
+      if (!liveActive){
+        $('camPill').textContent = '就緒';
+        $('camPill').className = 'pill green';
+        document.querySelectorAll('.camBtn').forEach(b => b.disabled = false);
+      }
     } else {
+      currentWifiIp = null;
       pill.textContent = d.ws || 'OFF';
       pill.className = 'pill';
       detail.textContent = '未連線 · 憑據來源: ' + (d.src || 'none');
       link.style.display = 'none';
+      if (!liveActive){
+        $('camPill').textContent = '需 Wi-Fi';
+        $('camPill').className = 'pill';
+        document.querySelectorAll('.camBtn').forEach(b => b.disabled = true);
+      }
     }
   }catch(e){
     $('toast').textContent = 'Status parse error: ' + text;
@@ -361,6 +401,84 @@ async function clearWifi(){
   }catch(e){
     $('toast').textContent = 'Clear error: ' + e.message;
   }
+}
+
+function toggleLive(){
+  if (liveActive){ stopLive(); } else { startLive(); }
+}
+
+function startLive(){
+  if (!currentWifiIp) return;
+  const sel = $('camSize').value;
+  const streamSize = (sel === 'VGA') ? 'VGA' : 'QVGA';
+  liveActive = true;
+  $('btnLive').textContent = 'Stop';
+  $('btnLive').className = 'warn camBtn';
+  $('btnSnap').disabled = true;
+  $('btnSave').disabled = true;
+  $('camPill').textContent = 'LIVE';
+  $('camPill').className = 'pill ok';
+  $('camMeta').textContent = 'Live ' + streamSize + ' (http://' + currentWifiIp + ':81/stream · 60s 溫控上限)';
+  const img = $('camImg');
+  img.style.display = 'block';
+  img.src = 'http://' + currentWifiIp + ':81/stream?size=' + streamSize + '&t=' + Date.now();
+}
+
+async function stopLive(){
+  liveActive = false;
+  const img = $('camImg');
+  img.removeAttribute('src');
+  img.style.display = 'none';
+  $('btnLive').textContent = 'Live';
+  $('btnLive').className = 'primary camBtn';
+  $('btnSnap').disabled = !currentWifiIp;
+  $('camPill').textContent = currentWifiIp ? '就緒' : '需 Wi-Fi';
+  $('camMeta').textContent = '已停止並釋放鏡頭';
+  if (currentWifiIp){
+    try{ await fetch('http://' + currentWifiIp + '/api/camera/stream/stop', { method: 'POST' }); }catch(_){}
+  }
+}
+
+async function takePhoto(){
+  if (!currentWifiIp) return;
+  if (liveActive){ await stopLive(); }
+  const size = $('camSize').value;
+  $('btnSnap').disabled = true;
+  $('camMeta').textContent = '正在無線拍攝 ' + size + ' JPEG...';
+  try{
+    const res = await fetch('http://' + currentWifiIp + '/api/camera/snapshot?size=' + encodeURIComponent(size) + '&t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok){
+      let msg = 'HTTP ' + res.status;
+      try{ const e = await res.json(); msg = e.reason || msg; }catch(_){}
+      $('camMeta').textContent = '拍照失敗：' + msg;
+      return;
+    }
+    const blob = await res.blob();
+    if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+    lastBlobUrl = URL.createObjectURL(blob);
+    const img = $('camImg');
+    img.src = lastBlobUrl;
+    img.style.display = 'block';
+    const w = res.headers.get('X-Camera-Width') || '?';
+    const h = res.headers.get('X-Camera-Height') || '?';
+    const ms = res.headers.get('X-Camera-Capture-Ms') || '?';
+    const tc = res.headers.get('X-Camera-Temp-C') || '--';
+    const kb = (blob.size / 1024).toFixed(1);
+    $('camMeta').textContent = w + 'x' + h + ' · ' + kb + ' KB · ' + ms + ' ms · ' + tc + 'C (已釋放鏡頭)';
+    $('btnSave').disabled = false;
+  }catch(e){
+    $('camMeta').textContent = '無法連上 http://' + currentWifiIp + '（請確認電腦與 XIAO 同區網且未經代理攔截）';
+  }finally{
+    $('btnSnap').disabled = !currentWifiIp;
+  }
+}
+
+function savePhoto(){
+  if (!lastBlobUrl) return;
+  const a = document.createElement('a');
+  a.href = lastBlobUrl;
+  a.download = 'xiao-' + Date.now() + '.jpg';
+  a.click();
 }
 </script>
 </body>
