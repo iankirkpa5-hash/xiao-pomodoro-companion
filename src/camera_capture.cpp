@@ -27,6 +27,7 @@ constexpr uint32_t CAM_DISPLAY_HEIGHT = 240;
 constexpr size_t CAM_DISPLAY_BYTES = CAM_DISPLAY_WIDTH * CAM_DISPLAY_HEIGHT * 2;
 constexpr uint32_t CAM_DISPLAY_LIVE_TIMEOUT_MS = 60000;    // 60s thermal safety cap on screen.
 constexpr uint32_t CAM_DISPLAY_FROZEN_TIMEOUT_MS = 60000;  // 60s frozen preview auto-exit.
+constexpr uint32_t CAM_WIFI_COOLDOWN_MS = 1500;            // Prevent rapid HTTP spam heating.
 
 // Seeed Studio XIAO ESP32S3 Sense camera pin mapping (verified in v1.7-camera-test).
 // Note: PWDN and RESET are not wired to ESP32S3 GPIOs; esp_camera_deinit() stops
@@ -90,6 +91,8 @@ uint16_t *cam_display_buf = nullptr;
 bool cam_display_hw_ready = false;
 bool cam_display_fast_mode = false;
 uint32_t cam_display_phase_started_ms = 0;
+bool cam_wifi_ever_captured = false;
+uint32_t cam_wifi_last_capture_ms = 0;
 
 char cam_command[64];
 size_t cam_command_length = 0;
@@ -1065,4 +1068,101 @@ const uint16_t *camera_display_pixels() {
 
 int32_t camera_display_temp_deci_c() {
   return camReadTempDeciC();
+}
+
+CameraSnapshotResult camera_capture_wifi_snapshot(const char *size_name, bool pcm_busy) {
+  CameraSnapshotResult out{};
+  if (pcm_busy || cam_frame.state != CameraState::Idle) {
+    out.error = "BUSY";
+    return out;
+  }
+
+  const uint32_t now = millis();
+  if (cam_wifi_ever_captured &&
+      static_cast<uint32_t>(now - cam_wifi_last_capture_ms) < CAM_WIFI_COOLDOWN_MS) {
+    out.error = "COOLDOWN";
+    return out;
+  }
+
+  framesize_t frame_size = FRAMESIZE_VGA;
+  int jpeg_quality = 10;
+  const char *effective_size = (size_name && size_name[0] != '\0') ? size_name : "VGA";
+  if (!camParseSize(effective_size, frame_size, jpeg_quality)) {
+    out.error = "BAD_SIZE";
+    return out;
+  }
+
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) == 0) {
+    out.error = "NO_PSRAM";
+    return out;
+  }
+
+  const uint32_t started_ms = millis();
+  camera_config_t config = camConfig(frame_size, jpeg_quality);
+  if (esp_camera_init(&config) != ESP_OK) {
+    out.error = "CAM_UNAVAILABLE";
+    return out;
+  }
+  camApplyDisplayQuality();
+  camApplyTuning();
+
+  delay(CAM_SETTLE_DELAY_MS);
+  for (int i = 0; i < CAM_WARMUP_FRAMES; ++i) {
+    camera_fb_t *warm = esp_camera_fb_get();
+    if (warm) esp_camera_fb_return(warm);
+  }
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    esp_camera_deinit();
+    out.error = "CAPTURE_ERR";
+    return out;
+  }
+
+  if (!fb->buf || fb->len < 4 || fb->width == 0 || fb->height == 0 ||
+      fb->format != PIXFORMAT_JPEG || fb->buf[0] != 0xff || fb->buf[1] != 0xd8) {
+    esp_camera_fb_return(fb);
+    esp_camera_deinit();
+    out.error = "BAD_FRAME";
+    return out;
+  }
+
+  if (fb->len > CAM_MAX_FRAME_BYTES) {
+    esp_camera_fb_return(fb);
+    esp_camera_deinit();
+    out.error = "FRAME_TOO_LARGE";
+    return out;
+  }
+
+  uint8_t *copy = static_cast<uint8_t *>(
+      heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!copy) {
+    esp_camera_fb_return(fb);
+    esp_camera_deinit();
+    out.error = "OUT_OF_MEMORY";
+    return out;
+  }
+
+  memcpy(copy, fb->buf, fb->len);
+  out.jpeg_bytes = copy;
+  out.length = fb->len;
+  out.width = fb->width;
+  out.height = fb->height;
+
+  esp_camera_fb_return(fb);
+  esp_camera_deinit();
+
+  out.capture_ms = millis() - started_ms;
+  out.temp_deci_c = camReadTempDeciC();
+  cam_wifi_ever_captured = true;
+  cam_wifi_last_capture_ms = millis();
+  return out;
+}
+
+void camera_snapshot_free(CameraSnapshotResult &snap) {
+  if (snap.jpeg_bytes != nullptr) {
+    heap_caps_free(snap.jpeg_bytes);
+    snap.jpeg_bytes = nullptr;
+  }
+  snap.length = 0;
 }

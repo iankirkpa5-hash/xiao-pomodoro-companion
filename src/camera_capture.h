@@ -28,3 +28,19 @@ bool camera_display_check_timeout(uint32_t now);
 uint32_t camera_display_remaining_seconds(uint32_t now);
 const uint16_t *camera_display_pixels();
 int32_t camera_display_temp_deci_c();
+
+struct CameraSnapshotResult {
+  uint8_t *jpeg_bytes = nullptr;
+  size_t length = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t capture_ms = 0;
+  int32_t temp_deci_c = -9990;
+  const char *error = nullptr;
+};
+
+// On-demand single-frame JPEG snapshot for LAN HTTP Web Dashboard.
+// Enforces cooldown, mutual exclusion with PCM/serial/display camera, and
+// immediate esp_camera_deinit() on every exit path. Caller must free with camera_snapshot_free().
+CameraSnapshotResult camera_capture_wifi_snapshot(const char *size_name, bool pcm_busy);
+void camera_snapshot_free(CameraSnapshotResult &snap);

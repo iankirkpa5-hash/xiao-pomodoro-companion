@@ -5,8 +5,10 @@
 #include <WiFi.h>
 #include <string.h>
 #include "app_state.h"
+#include "camera_capture.h"
 #include "config.h"
 #include "microphone.h"
+#include "pcm_capture.h"
 #include "pomodoro_timer.h"
 #include "stats.h"
 #include "version.h"
@@ -24,6 +26,7 @@ bool server_started = false;
 bool mdns_started = false;
 uint32_t commands_handled = 0;
 uint32_t commands_rejected = 0;
+uint32_t camera_snapshots_served = 0;
 
 // Self-contained responsive dashboard stored in Flash (PROGMEM).
 const char DASHBOARD_HTML[] PROGMEM = R"HTML(<!doctype html>
@@ -56,7 +59,10 @@ button:active{transform:scale(.98)}
 button.primary{background:var(--teal);border-color:var(--teal);color:#06121c}
 button.warn{background:rgba(229,91,82,.16);border-color:rgba(229,91,82,.45);color:#ff9e98}
 .label{font-size:12px;color:var(--muted);margin:10px 0 6px}
-input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+input[type=text],select{flex:2;min-width:120px;background:#0b1524;border:1px solid var(--border);color:var(--ink);border-radius:10px;padding:10px 12px;font-size:13px}
+.cam-box{margin-top:10px;background:#0b1524;border:1px solid #1b2d45;border-radius:12px;overflow:hidden;text-align:center}
+.cam-box img{display:none;width:100%;height:auto;vertical-align:middle}
+.cam-meta{font-size:12px;color:var(--muted);padding:10px}
 .toast{font-size:12px;color:var(--muted);min-height:18px;text-align:center}
 </style>
 </head>
@@ -112,10 +118,32 @@ input[type=text]{flex:2;min-width:160px;background:#0b1524;border:1px solid var(
       <button class="warn" onclick="sendCmd('CLEAR_STATS')">Clear Done Counter</button>
     </div>
   </div>
+
+  <div class="card">
+    <div class="top">
+      <div class="title">Wireless Camera (On-Demand)</div>
+      <div class="pill">Auto-Off</div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <select id="camSize" style="flex:1">
+        <option value="QVGA">QVGA 320x240</option>
+        <option value="VGA" selected>VGA 640x480</option>
+        <option value="SVGA">SVGA 800x600</option>
+        <option value="UXGA">UXGA 1600x1200</option>
+      </select>
+      <button id="btnSnap" class="primary" onclick="takePhoto()">Take Photo</button>
+      <button id="btnSave" style="flex:0 0 auto;min-width:72px" onclick="savePhoto()" disabled>Save</button>
+    </div>
+    <div class="cam-box">
+      <img id="camImg" alt="XIAO Camera Snapshot">
+      <div id="camMeta" class="cam-meta">Off at idle · Auto-deinit after each shot</div>
+    </div>
+  </div>
   <div id="toast" class="toast">Ready</div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
+let lastBlobUrl=null;
 function fmt(s){const m=Math.floor(s/60),r=s%60;return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');}
 async function poll(){
   try{
@@ -153,6 +181,47 @@ function sendMsg(){
   const t=$('msg').value.trim();
   if(!t){$('toast').textContent='Enter a message first';return;}
   sendCmd('SHOW_MESSAGE',t);
+}
+async function takePhoto(){
+  const size=$('camSize').value;
+  $('btnSnap').disabled=true;
+  $('camMeta').textContent='Capturing '+size+' JPEG...';
+  try{
+    const res=await fetch('/api/camera/snapshot?size='+encodeURIComponent(size)+'&t='+Date.now(),{cache:'no-store'});
+    if(!res.ok){
+      let msg='HTTP '+res.status;
+      try{const e=await res.json();msg=e.reason||msg;}catch(_){}
+      $('camMeta').textContent='Snapshot unavailable: '+msg;
+      $('toast').textContent='Camera: '+msg;
+      return;
+    }
+    const blob=await res.blob();
+    if(lastBlobUrl)URL.revokeObjectURL(lastBlobUrl);
+    lastBlobUrl=URL.createObjectURL(blob);
+    const img=$('camImg');
+    img.src=lastBlobUrl;
+    img.style.display='block';
+    const w=res.headers.get('X-Camera-Width')||'?';
+    const h=res.headers.get('X-Camera-Height')||'?';
+    const ms=res.headers.get('X-Camera-Capture-Ms')||'?';
+    const tc=res.headers.get('X-Camera-Temp-C')||'--';
+    const kb=(blob.size/1024).toFixed(1);
+    $('camMeta').textContent=w+'x'+h+' · '+kb+' KB · '+ms+' ms · '+tc+'C (deinitialized)';
+    $('btnSave').disabled=false;
+    $('toast').textContent='Photo captured ('+kb+' KB)';
+  }catch(e){
+    $('camMeta').textContent='Request failed';
+    $('toast').textContent='Camera request failed';
+  }finally{
+    $('btnSnap').disabled=false;
+  }
+}
+function savePhoto(){
+  if(!lastBlobUrl)return;
+  const a=document.createElement('a');
+  a.href=lastBlobUrl;
+  a.download='xiao-'+Date.now()+'.jpg';
+  a.click();
 }
 poll();
 setInterval(poll,1000);
@@ -436,6 +505,75 @@ void handleCommandPost() {
   server.send(res.http_status, "application/json", resp);
 }
 
+void handleCameraSnapshot() {
+  String size_arg = "VGA";
+  if (server.hasArg("size")) {
+    size_arg = server.arg("size");
+    size_arg.toUpperCase();
+  }
+
+  CameraSnapshotResult snap =
+      camera_capture_wifi_snapshot(size_arg.c_str(), pcm_capture_is_active());
+  if (snap.error != nullptr || snap.jpeg_bytes == nullptr || snap.length == 0) {
+    const char *reason = snap.error ? snap.error : "capture_err";
+    uint16_t status = 503;
+    if (strcmp(reason, "BAD_SIZE") == 0) status = 400;
+    else if (strcmp(reason, "BUSY") == 0) status = 409;
+    else if (strcmp(reason, "COOLDOWN") == 0) status = 429;
+    camera_snapshot_free(snap);
+
+    char resp[96];
+    snprintf(resp, sizeof(resp), "{\"ok\":false,\"reason\":\"%s\"}", reason);
+    sendJsonCorsHeaders();
+    server.send(status, "application/json", resp);
+    Serial.printf("Remote camera snapshot rejected: %s\n", reason);
+    return;
+  }
+
+  char hdr[24];
+  sendJsonCorsHeaders();
+  server.sendHeader(
+      "Access-Control-Expose-Headers",
+      "X-Camera-Width, X-Camera-Height, X-Camera-Capture-Ms, X-Camera-Temp-C, X-Camera-Size-Bytes");
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(snap.width));
+  server.sendHeader("X-Camera-Width", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(snap.height));
+  server.sendHeader("X-Camera-Height", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(snap.capture_ms));
+  server.sendHeader("X-Camera-Capture-Ms", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(snap.length));
+  server.sendHeader("X-Camera-Size-Bytes", hdr);
+  if (snap.temp_deci_c > -500) {
+    snprintf(hdr, sizeof(hdr), "%ld.%ld",
+             static_cast<long>(snap.temp_deci_c / 10),
+             static_cast<long>(abs(snap.temp_deci_c % 10)));
+    server.sendHeader("X-Camera-Temp-C", hdr);
+  }
+
+  server.setContentLength(snap.length);
+  server.send(200, "image/jpeg", "");
+  WiFiClient client = server.client();
+  size_t sent = 0;
+  while (sent < snap.length && client.connected()) {
+    const size_t chunk = (snap.length - sent > 2048U) ? 2048U : (snap.length - sent);
+    const size_t written = client.write(snap.jpeg_bytes + sent, chunk);
+    if (written == 0) {
+      break;
+    }
+    sent += written;
+    yield();
+  }
+
+  camera_snapshots_served++;
+  Serial.printf("Remote camera snapshot sent: %lux%lu len=%lu/%lu ms=%lu\n",
+                static_cast<unsigned long>(snap.width),
+                static_cast<unsigned long>(snap.height),
+                static_cast<unsigned long>(sent),
+                static_cast<unsigned long>(snap.length),
+                static_cast<unsigned long>(snap.capture_ms));
+  camera_snapshot_free(snap);
+}
+
 void handleNotFound() {
   sendJsonCorsHeaders();
   server.send(404, "application/json", "{\"ok\":false,\"reason\":\"not_found\"}");
@@ -447,6 +585,7 @@ void startServerIfNeeded() {
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/command", HTTP_OPTIONS, handleCommandOptions);
     server.on("/api/command", HTTP_POST, handleCommandPost);
+    server.on("/api/camera/snapshot", HTTP_GET, handleCameraSnapshot);
     server.onNotFound(handleNotFound);
     server.begin();
     server_started = true;
@@ -532,6 +671,24 @@ bool remote_control_handle_command(const char *line) {
                   res.ok ? "true" : "false",
                   res.applied ? "true" : "false",
                   res.reason ? res.reason : "ok");
+    return true;
+  }
+
+  if (strcmp(line, "REMOTE CAMTEST") == 0 || strncmp(line, "REMOTE CAMTEST ", 15) == 0) {
+    const char *size_arg = (line[14] == ' ') ? (line + 15) : "VGA";
+    CameraSnapshotResult snap =
+        camera_capture_wifi_snapshot(size_arg, pcm_capture_is_active());
+    if (snap.error != nullptr) {
+      Serial.printf("REMOTE CAMTEST ERR reason=%s\n", snap.error);
+    } else {
+      Serial.printf("REMOTE CAMTEST OK size=%lux%lu bytes=%lu ms=%lu temp_deci_c=%ld\n",
+                    static_cast<unsigned long>(snap.width),
+                    static_cast<unsigned long>(snap.height),
+                    static_cast<unsigned long>(snap.length),
+                    static_cast<unsigned long>(snap.capture_ms),
+                    static_cast<long>(snap.temp_deci_c));
+    }
+    camera_snapshot_free(snap);
     return true;
   }
 
