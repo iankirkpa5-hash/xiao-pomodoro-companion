@@ -769,6 +769,11 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "ai": runtime.ai.status_snapshot()})
                 return
 
+            if path == "/api/ai/models":
+                ok_m, models, err_m = runtime.ai.list_models()
+                self._send_json(200 if ok_m else 400, {"ok": ok_m, "models": models, "reason": err_m})
+                return
+
             if path == "/api/export/events.csv":
                 days = max(1, min(int(qs.get("days", ["30"])[0]), 365))
                 csv_text = runtime.db.export_events_csv(days=days)

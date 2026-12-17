@@ -428,7 +428,13 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <option value="openai_compat">本地 Ollama / OpenAI 相容</option>
           <option value="offline">僅使用離線規則</option>
         </select>
-        <input id="aiModel" type="text" value="gemini-2.5-flash" placeholder="模型名稱（gemini-2.5-flash）">
+        <input id="aiModel" type="text" list="aiModelList" value="gemini-2.5-flash-lite" placeholder="模型名稱（例 gemini-2.5-flash-lite）">
+        <datalist id="aiModelList">
+          <option value="gemini-2.5-flash-lite"></option>
+          <option value="gemini-2.5-flash"></option>
+          <option value="gemini-3.1-flash-lite-preview"></option>
+          <option value="gemini-3.5-flash-lite-preview"></option>
+        </datalist>
         <input id="aiKey" type="password" placeholder="貼上 Gemini API Key（只存本機 SQLite）">
         <input id="aiBaseUrl" type="text" placeholder="選填 Base URL（Ollama 填 http://127.0.0.1:11434/v1）">
       </div>
@@ -436,6 +442,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         <span id="aiKeyNote" class="muted">金鑰僅保存於本機，絕不寫進 XIAO 或 Git</span>
         <div class="row nowrap" style="flex:0 0 auto">
           <button class="compact green" onclick="saveAiConfig(true)">儲存並啟用 AI</button>
+          <button class="compact" onclick="fetchAiModels()">讀取模型</button>
           <button class="compact blue" onclick="testAiConn()">測試連線</button>
           <button class="compact warn" onclick="saveAiConfig(false)">停用</button>
         </div>
@@ -934,6 +941,24 @@ async function testAiConn(){
     loadOverview();
   }catch(_){
     setToast('AI 連線測試請求失敗');
+  }
+}
+
+async function fetchAiModels(){
+  setToast('正在讀取你帳號可用的 Gemini 模型清單...');
+  try{
+    const r = await fetch('/api/ai/models', { cache:'no-store' });
+    const d = await r.json();
+    if (d.ok && d.models && d.models.length){
+      $('aiModelList').innerHTML = d.models.map(m => `<option value="${m}"></option>`).join('');
+      const pref = d.models.find(m => m.includes('flash-lite')) || d.models.find(m => m.includes('flash')) || d.models[0];
+      $('aiModel').value = pref;
+      setToast(`已載入 ${d.models.length} 個可用模型，推薦填入 ${pref}（點輸入框可切換）`);
+    } else {
+      setToast('讀取模型失敗：' + (d.reason || '請先儲存 AIza... 金鑰'));
+    }
+  }catch(_){
+    setToast('無法讀取模型清單');
   }
 }
 

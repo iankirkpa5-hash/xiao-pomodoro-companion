@@ -424,3 +424,47 @@ class AIBrain:
         self._stats["last_engine"] = provider
         self._stats["last_error"] = ""
         return True, text[:60]
+
+    def list_models(self):
+        """Fetch live available models from Gemini Developer API or OpenAI-compatible /models."""
+        provider = self._config["provider"]
+        api_key, _ = resolve_effective_api_key(self._config)
+        if provider == "gemini":
+            if not api_key:
+                return False, [], "請先填入 Gemini API Key（AIza...）再讀取可用模型"
+            if api_key.startswith("AQ."):
+                return True, ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"], ""
+            base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
+            url = f"{base}/models"
+            req = Request(url, headers={"x-goog-api-key": api_key}, method="GET")
+            http_opener = self._custom_opener if self._custom_opener is not None else build_opener_for_url(url)
+            try:
+                with http_opener.open(req, timeout=12.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                models = []
+                for m in data.get("models") or []:
+                    methods = m.get("supportedGenerationMethods") or []
+                    name = str(m.get("name") or "")
+                    if "generateContent" in methods and name.startswith("models/"):
+                        short = name.split("/", 1)[1]
+                        if any(k in short for k in ("gemini", "gemma")):
+                            models.append(short)
+                return True, models, ""
+            except Exception as exc:
+                return False, [], str(exc)
+
+        if provider == "openai_compat":
+            base = self._config["base_url"] or DEFAULT_OPENAI_BASE
+            url = f"{base.rstrip('/')}/models"
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            req = Request(url, headers=headers, method="GET")
+            http_opener = self._custom_opener if self._custom_opener is not None else build_opener_for_url(url)
+            try:
+                with http_opener.open(req, timeout=10.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                models = [str(m.get("id")) for m in (data.get("data") or []) if m.get("id")]
+                return True, models, ""
+            except Exception as exc:
+                return False, [], str(exc)
+
+        return False, [], "offline_mode"
