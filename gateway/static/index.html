@@ -122,6 +122,13 @@ button.listening{background:var(--red);border-color:var(--red);color:#fff;animat
 .ap-meta{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 .wifi-form{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 @media (max-width:600px){.wifi-form{grid-template-columns:1fr}}
+.mqtt-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:14px;align-items:start}
+@media (max-width:960px){.mqtt-grid{grid-template-columns:1fr}}
+.mqtt-inputs{display:grid;grid-template-columns:1.6fr 0.7fr 1fr 1fr 1.2fr;gap:7px}
+@media (max-width:960px){.mqtt-inputs{grid-template-columns:1fr 1fr}}
+.topic-box{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:10px 12px;font-size:11.5px;line-height:1.65;color:var(--muted)}
+.topic-box code{color:#8ee8ff;background:#101f36;padding:1px 5px;border-radius:5px;font-family:ui-monospace,Consolas,monospace}
+.chk{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none}
 
 /* Row 2 Right: 7-Day Chart + Tabbed Logs */
 .chart{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;align-items:end;height:112px;padding:10px 8px 6px;background:var(--panel);border:1px solid #182b44;border-radius:11px}
@@ -152,6 +159,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
       <div class="chips">
         <span id="lanPill" class="pill">LAN Checking...</span>
         <span id="blePill" class="pill">BLE 未連線</span>
+        <span id="mqttTopPill" class="pill">MQTT 未啟用</span>
         <span id="netChip" class="pill">Wi-Fi: --</span>
         <span id="ntpChip" class="pill">NTP: --</span>
       </div>
@@ -366,6 +374,38 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     </div>
   </div>
 
+  <!-- ROW 3: MQTT & HOME ASSISTANT AUTO-DISCOVERY (v2.2) -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">MQTT & Home Assistant 自動整合（v2.2 · 免額外套件）</div>
+      <span id="mqttPill" class="pill">未啟用</span>
+    </div>
+    <div class="mqtt-grid">
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="mqtt-inputs">
+          <input id="mqttHost" type="text" placeholder="Broker IP（例 192.168.1.10）">
+          <input id="mqttPort" type="text" value="1883" placeholder="1883">
+          <input id="mqttUser" type="text" placeholder="帳號（選填）">
+          <input id="mqttPass" type="password" placeholder="密碼（留空保留）">
+          <input id="mqttPrefix" type="text" value="xiao/pomodoro" placeholder="xiao/pomodoro">
+        </div>
+        <div class="row" style="justify-content:space-between">
+          <label class="chk"><input id="mqttHaChk" type="checkbox" checked> 啟用 Home Assistant MQTT Auto-Discovery（14 個實體自動註冊）</label>
+          <div class="row nowrap" style="flex:0 0 auto">
+            <button class="compact green" onclick="saveMqttConfig(true)">儲存並連線 MQTT</button>
+            <button class="compact blue" onclick="sendHaDiscovery()">重發 HA Discovery</button>
+            <button class="compact warn" onclick="saveMqttConfig(false)">停用</button>
+          </div>
+        </div>
+      </div>
+      <div class="topic-box">
+        <div id="mqttStatsLine" style="color:var(--ink);font-weight:600;margin-bottom:4px">狀態：尚未設定 MQTT Broker</div>
+        <div>狀態／統計／事件：<code id="tState">xiao/pomodoro/state</code> · <code id="tStats">xiao/pomodoro/stats</code> · <code id="tEvent">xiao/pomodoro/event</code></div>
+        <div>遠端控制訂閱：<code id="tCmd">xiao/pomodoro/command</code> · <code id="tComp">xiao/pomodoro/companion/set</code></div>
+      </div>
+    </div>
+  </div>
+
   <div class="footer-bar">
     <div id="toast">Gateway 已就緒</div>
     <div>
@@ -405,6 +445,7 @@ let ttsEnabled = true;
 let recognition = null;
 let voiceListening = false;
 let lastAnnouncedEventId = null;
+let mqttFormHydrated = false;
 
 // Optional Web Bluetooth state (works natively on http://127.0.0.1:8800/)
 let bleDevice = null;
@@ -575,6 +616,10 @@ async function loadOverview(){
     $('cmdBody').innerHTML = cmds.map(c =>
       `<tr><td>${shortTs(c.created_utc)}</td><td><b>${c.action}</b></td><td class="text-col" title="${(c.text||'').replace(/"/g,'&quot;')}">${c.text||'-'}</td><td>${c.ok?'OK':'ERR'} (${c.reason})</td><td>${c.source}</td></tr>`
     ).join('') || '<tr><td colspan="5" class="muted">尚無指令紀錄</td></tr>';
+
+    if (d.mqtt){
+      renderMqttStatus(d.mqtt);
+    }
   }catch(_){
     setToast('Gateway 同步失敗，請確認 gateway/server.py 仍在執行');
   }
@@ -674,6 +719,91 @@ async function testWebhook(){
     setTimeout(loadOverview, 900);
   }catch(_){
     setToast('測試回傳失敗');
+  }
+}
+
+/* MQTT & HOME ASSISTANT (v2.2) */
+function renderMqttStatus(m){
+  if (!mqttFormHydrated){
+    if (m.host) $('mqttHost').value = m.host;
+    if (m.port) $('mqttPort').value = String(m.port);
+    if (m.username) $('mqttUser').value = m.username;
+    if (m.prefix) $('mqttPrefix').value = m.prefix;
+    $('mqttHaChk').checked = m.ha_discovery !== false;
+    mqttFormHydrated = true;
+  }
+  const pfx = (m.prefix || 'xiao/pomodoro').replace(/^\/+|\/+$/g, '');
+  $('tState').textContent = pfx + '/state';
+  $('tStats').textContent = pfx + '/stats';
+  $('tEvent').textContent = pfx + '/event';
+  $('tCmd').textContent = pfx + '/command';
+  $('tComp').textContent = pfx + '/companion/set';
+
+  let label = '未啟用', cls = '';
+  if (m.enabled && m.connected){
+    label = `MQTT 已連線 (${m.host}:${m.port})`;
+    cls = 'ok';
+  } else if (m.enabled){
+    label = `MQTT 重連中 (${m.host}:${m.port})`;
+    cls = 'amber';
+  }
+  $('mqttPill').textContent = label;
+  $('mqttPill').className = 'pill ' + cls;
+  $('mqttTopPill').textContent = m.connected ? 'MQTT 已連線' : (m.enabled ? 'MQTT 重連中' : 'MQTT 未啟用');
+  $('mqttTopPill').className = 'pill ' + cls;
+
+  if (!m.enabled){
+    $('mqttStatsLine').textContent = '狀態：未啟用（填入 Home Assistant / Mosquitto Broker IP 後點「儲存並連線」）';
+  } else if (m.connected){
+    $('mqttStatsLine').textContent = `已連線 ${m.host}:${m.port} · 發佈 ${m.published_count} 則 · 接收指令 ${m.received_count} 則 · HA Discovery ${m.discovery_sent ? '已發送' : '待機'}`;
+  } else {
+    $('mqttStatsLine').textContent = `連線嘗試中（重試 #${m.reconnect_count}）${m.last_error ? ' · ' + m.last_error : ''}`;
+  }
+}
+
+async function saveMqttConfig(enable){
+  const host = $('mqttHost').value.trim();
+  const port = parseInt($('mqttPort').value.trim() || '1883', 10) || 1883;
+  const username = $('mqttUser').value.trim();
+  const password = $('mqttPass').value;
+  const prefix = $('mqttPrefix').value.trim() || 'xiao/pomodoro';
+  const ha_discovery = $('mqttHaChk').checked;
+
+  if (enable && !host){
+    setToast('請先輸入 MQTT Broker 主機 IP（例如 Home Assistant 的區網 IP）');
+    return;
+  }
+  setToast(enable ? `正在連線 MQTT Broker ${host}:${port}...` : '正在停用 MQTT...');
+  const payload = { enabled: !!enable, host, port, username, prefix, ha_discovery };
+  if (password) payload.password = password;
+  try{
+    const r = await fetch('/api/mqtt/config', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    const d = await r.json();
+    $('mqttPass').value = '';
+    if (d.ok){
+      setToast(enable ? `已儲存並啟動 MQTT 連線（${host}:${port}）` : '已停用 MQTT 連線');
+      setTimeout(loadOverview, 700);
+    } else {
+      setToast('MQTT 設定失敗：' + (d.reason || 'err'));
+    }
+  }catch(_){
+    setToast('MQTT 設定請求失敗');
+  }
+}
+
+async function sendHaDiscovery(){
+  setToast('正在重新發送 Home Assistant Auto-Discovery 設定...');
+  try{
+    const r = await fetch('/api/mqtt/discovery', { method:'POST' });
+    const d = await r.json();
+    setToast(d.ok ? `已排入 ${d.entities_queued} 個 Home Assistant 實體設定` : '請先啟用並連線 MQTT Broker');
+    setTimeout(loadOverview, 500);
+  }catch(_){
+    setToast('HA Discovery 發送失敗');
   }
 }
 

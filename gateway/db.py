@@ -75,6 +75,11 @@ class GatewayDB:
                     reason TEXT,
                     source TEXT NOT NULL DEFAULT 'gateway'
                 );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
@@ -322,3 +327,28 @@ class GatewayDB:
                 b["companion_events"] += cnt
 
         return [buckets[d] for d in date_list]
+
+    def get_setting(self, key, default=None):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_json FROM settings WHERE key = ?",
+                (str(key),),
+            ).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except json.JSONDecodeError:
+            return default
+
+    def set_setting(self, key, value_obj):
+        raw = json.dumps(value_obj, ensure_ascii=False)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO settings (key, value_json) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+                """,
+                (str(key), raw),
+            )
+            self._conn.commit()

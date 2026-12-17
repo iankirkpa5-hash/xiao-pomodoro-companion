@@ -74,3 +74,28 @@ WEBHOOK TEST
 | `POST` | `/api/poll` | Immediately poll all registered devices |
 | `POST` | `/api/command` | Dispatch allowlisted command (`{"action":"START"}` or `{"action":"SHOW_MESSAGE","text":"Hi"}`) |
 | `POST` | `/api/companion/state` | Update companion state & optionally push to XIAO LCD (`{"state":"working","task":"Tests","push":true}`) |
+| `POST` | `/api/nl/execute` | Parse Chinese/English natural-language command into allowlisted actions + TTS reply |
+| `POST` | `/api/discover` | Direct LAN multicast mDNS discovery for `xiao-pomodoro.local` |
+| `POST` | `/api/webhook/sync` | Bind XIAO NVS outbound webhook to this Gateway and trigger `WEBHOOK_TEST` |
+| `GET` | `/api/mqtt/status` | Live MQTT 3.1.1 bridge connection & packet stats (password masked) |
+| `POST` | `/api/mqtt/config` | Persist & apply MQTT broker config (`host`, `port`, `username`, `password`, `prefix`, `ha_discovery`) |
+| `POST` | `/api/mqtt/discovery` | Re-publish all 14 Home Assistant MQTT Auto-Discovery entities |
+
+## MQTT & Home Assistant Auto-Discovery (v2.2)
+
+Configure your MQTT Broker (e.g., Home Assistant Mosquitto add-on) either in the Control Room UI (`http://127.0.0.1:8800/`) or via CLI flags:
+
+```powershell
+python gateway/server.py --device-host 192.168.1.6 --mqtt-host 192.168.1.10 --mqtt-port 1883 --mqtt-user ha --mqtt-pass <PASSWORD>
+```
+
+Published topics (default prefix `xiao/pomodoro`):
+- `xiao/pomodoro/availability` (`online` / `offline`, retained + LWT)
+- `xiao/pomodoro/state` (retained JSON: `mode`, `running`, `remaining`, `done`, `focus_minutes`, `brightness`, `mic`, `rssi`, `companion`)
+- `xiao/pomodoro/stats` (retained JSON: `done`, `today_focus_completed`, `week_focus_completed`)
+- `xiao/pomodoro/event` (real-time Pomodoro webhook & companion transitions)
+- `homeassistant/<component>/xiao_pomodoro/<entity>/config` (14 retained auto-discovery entities)
+
+Subscribed inbound control topics (allowlist-enforced):
+- `xiao/pomodoro/command`: plain (`START`, `PAUSE`, `RESET`, `45 min`, `60%`, `SHOW_MESSAGE Hi`) or JSON (`{"action":"START"}`)
+- `xiao/pomodoro/companion/set`: plain (`thinking`, `working`, `done`, `error`, `idle`) or JSON (`{"state":"working","task":"HA"}`)

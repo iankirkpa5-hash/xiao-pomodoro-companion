@@ -22,6 +22,7 @@ from gateway.device_client import (
     format_companion_payload,
     validate_command,
 )
+from gateway.mqtt_bridge import MqttBridge
 from gateway.nl_adapter import format_status_reply, parse_natural_command
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -142,6 +143,81 @@ class GatewayRuntime:
         }
         if default_host:
             self.db.upsert_device(default_device_id, default_host, online=False)
+        self.mqtt = MqttBridge(on_inbound=self._handle_mqtt_inbound, device_id=default_device_id)
+        saved_mqtt = self.db.get_setting("mqtt_config")
+        if isinstance(saved_mqtt, dict):
+            self.mqtt.configure(saved_mqtt)
+
+    def _handle_mqtt_inbound(self, parsed):
+        if not isinstance(parsed, dict):
+            return
+        if parsed.get("kind") == "command":
+            self.dispatch_command(
+                self.default_device_id,
+                parsed.get("action"),
+                parsed.get("text", ""),
+                source="mqtt",
+            )
+        elif parsed.get("kind") == "companion":
+            self.update_companion(
+                parsed.get("state"),
+                task=parsed.get("task", ""),
+                device_id=self.default_device_id,
+                push=True,
+                source="mqtt",
+            )
+
+    def _publish_mqtt_telemetry(self, status_obj=None, online=True, force=False):
+        if status_obj is None:
+            dev = self.db.get_device(self.default_device_id)
+            if dev:
+                status_obj = dev.get("status")
+                online = bool(dev.get("online"))
+        if not isinstance(status_obj, dict):
+            return
+        wifi = status_obj.get("wifi") or {}
+        comp_state = self.get_companion_state().get("state", "idle")
+        dev_comp = status_obj.get("companion") or {}
+        if dev_comp.get("active") and dev_comp.get("state"):
+            comp_state = dev_comp.get("state")
+        state_payload = {
+            "device": self.default_device_id,
+            "online": bool(online),
+            "mode": status_obj.get("mode", "Focus"),
+            "running": bool(status_obj.get("running", False)),
+            "remaining": int(status_obj.get("remaining") or 0),
+            "done": int(status_obj.get("done") or 0),
+            "focus_minutes": int(status_obj.get("focus_minutes") or 25),
+            "brightness": int(status_obj.get("brightness") or 60),
+            "mic": str(status_obj.get("mic") or "Quiet"),
+            "rssi": int(wifi.get("rssi") or 0),
+            "companion": comp_state,
+        }
+        self.mqtt.publish_state(state_payload, force=force)
+        daily = self.db.daily_focus_summary(days=7)
+        today_cnt = daily[-1]["focus_completed"] if daily else 0
+        week_cnt = sum(d["focus_completed"] for d in daily)
+        stats_payload = {
+            "done": state_payload["done"],
+            "today_focus_completed": today_cnt,
+            "week_focus_completed": week_cnt,
+        }
+        self.mqtt.publish_stats(stats_payload, force=force)
+
+    def configure_mqtt(self, body):
+        existing = self.db.get_setting("mqtt_config") or {}
+        new_cfg = dict(existing)
+        for key in ("enabled", "host", "port", "username", "prefix", "ha_discovery", "ha_prefix"):
+            if key in body and body[key] is not None:
+                new_cfg[key] = body[key]
+        if body.get("clear_password"):
+            new_cfg["password"] = ""
+        elif "password" in body and body["password"]:
+            new_cfg["password"] = str(body["password"])
+        self.db.set_setting("mqtt_config", new_cfg)
+        self.mqtt.configure(new_cfg)
+        self._publish_mqtt_telemetry(force=True)
+        return self.mqtt.status_snapshot()
 
     def get_companion_state(self):
         with self._companion_lock:
@@ -174,6 +250,8 @@ class GatewayRuntime:
         for dev in self.db.list_devices():
             ok, status_obj, _ = self.client.fetch_status(dev["host"])
             self.db.upsert_device(dev["device_id"], dev["host"], online=ok, status_obj=status_obj)
+            if dev["device_id"] == self.default_device_id and ok and status_obj:
+                self._publish_mqtt_telemetry(status_obj=status_obj, online=True)
             results.append({"device_id": dev["device_id"], "host": dev["host"], "online": ok})
         return results
 
@@ -242,6 +320,8 @@ class GatewayRuntime:
             ok, status_obj, _ = self.client.fetch_status(dev["host"])
             if ok:
                 self.db.upsert_device(device_id, dev["host"], online=True, status_obj=status_obj)
+                if device_id == self.default_device_id:
+                    self._publish_mqtt_telemetry(status_obj=status_obj, online=True)
         return res["http_status"], res
 
     def update_companion(self, state, task="", device_id=None, push=True, source="companion"):
@@ -260,7 +340,7 @@ class GatewayRuntime:
             }
             snapshot = dict(self._companion_state)
 
-        self.db.record_event(
+        saved_ev = self.db.record_event(
             {
                 "device": target_id,
                 "event": f"COMPANION_{key.upper()}",
@@ -270,6 +350,7 @@ class GatewayRuntime:
             },
             source=source,
         )
+        self.mqtt.publish_event(saved_ev)
 
         push_result = None
         if push and self.db.get_device(target_id) is not None:
@@ -279,6 +360,7 @@ class GatewayRuntime:
             if push_result and not push_result.get("ok") and push_result.get("reason") == "unknown_action":
                 _, push_result = self.dispatch_command(target_id, "SHOW_MESSAGE", msg, source=source)
 
+        self._publish_mqtt_telemetry(force=True)
         return 200, {"ok": True, "companion": snapshot, "push": push_result}
 
     def suggested_webhook_url(self, device_id=None):
@@ -495,6 +577,7 @@ def make_handler(runtime, quiet=False):
                         "recent_commands": runtime.db.recent_commands(limit=20),
                         "companion": runtime.get_companion_state(),
                         "gateway_webhook_url": runtime.suggested_webhook_url(),
+                        "mqtt": runtime.mqtt.status_snapshot(),
                     },
                 )
                 return
@@ -507,6 +590,10 @@ def make_handler(runtime, quiet=False):
             if path == "/api/events":
                 limit = int(qs.get("limit", ["40"])[0])
                 self._send_json(200, {"ok": True, "events": runtime.db.recent_events(limit=limit)})
+                return
+
+            if path == "/api/mqtt/status":
+                self._send_json(200, {"ok": True, "mqtt": runtime.mqtt.status_snapshot()})
                 return
 
             if path == "/api/wifi/scan":
@@ -669,6 +756,12 @@ def make_handler(runtime, quiet=False):
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
+            if path == "/api/mqtt/discovery":
+                sent = runtime.mqtt.publish_ha_discovery()
+                runtime._publish_mqtt_telemetry(force=True)
+                self._send_json(200, {"ok": sent > 0, "entities_queued": sent, "mqtt": runtime.mqtt.status_snapshot()})
+                return
+
             if path == "/api/webhook/sync":
                 custom_url = None
                 send_test = True
@@ -709,6 +802,8 @@ def make_handler(runtime, quiet=False):
                     self._send_json(400, {"ok": False, "reason": "missing_event"})
                     return
                 saved = runtime.db.record_event(body, source="webhook")
+                runtime.mqtt.publish_event(saved)
+                runtime._publish_mqtt_telemetry(force=True)
                 if not quiet:
                     print(
                         f"[EVENT] {saved['event']} device={saved['device_id']} "
@@ -758,6 +853,11 @@ def make_handler(runtime, quiet=False):
                 self._send_json(code, res)
                 return
 
+            if path == "/api/mqtt/config":
+                snap = runtime.configure_mqtt(body)
+                self._send_json(200, {"ok": True, "mqtt": snap})
+                return
+
             self._send_json(404, {"ok": False, "reason": "not_found"})
 
     return GatewayHandler
@@ -793,6 +893,11 @@ def main(argv=None):
     parser.add_argument("--db", default="test-runs/gateway.db", help="SQLite DB path")
     parser.add_argument("--device-host", default="192.168.1.6", help="XIAO LAN IP or mDNS host")
     parser.add_argument("--poll", type=float, default=5.0, help="Device poll interval seconds (0=off)")
+    parser.add_argument("--mqtt-host", default=None, help="Optional MQTT broker host")
+    parser.add_argument("--mqtt-port", type=int, default=1883, help="MQTT broker port (default: 1883)")
+    parser.add_argument("--mqtt-user", default="", help="Optional MQTT username")
+    parser.add_argument("--mqtt-pass", default="", help="Optional MQTT password")
+    parser.add_argument("--mqtt-prefix", default="xiao/pomodoro", help="MQTT topic prefix")
     args = parser.parse_args(argv)
 
     server, runtime = create_gateway_server(
@@ -803,6 +908,18 @@ def main(argv=None):
         poll_interval_s=args.poll,
         quiet=False,
     )
+    if args.mqtt_host:
+        runtime.configure_mqtt(
+            {
+                "enabled": True,
+                "host": args.mqtt_host,
+                "port": args.mqtt_port,
+                "username": args.mqtt_user,
+                "password": args.mqtt_pass,
+                "prefix": args.mqtt_prefix,
+                "ha_discovery": True,
+            }
+        )
     runtime.start_poller()
     print(
         f"XIAO v3.0 Gateway listening at http://127.0.0.1:{args.port}/ "
@@ -814,6 +931,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nStopping gateway...")
     finally:
+        runtime.mqtt.stop()
         runtime.stop_poller()
         server.server_close()
         runtime.db.close()
