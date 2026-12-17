@@ -232,7 +232,7 @@ class AIBrain:
         key_type = "none"
         if key:
             if key.startswith("AQ."):
-                key_type = "vertex_aq"
+                key_type = "aistudio_aq"
             elif key.startswith("AIza"):
                 key_type = "aistudio_aiza"
             else:
@@ -257,15 +257,8 @@ class AIBrain:
         if not api_key:
             return False, None, "missing_gemini_api_key"
         model = self._config["model"] or DEFAULT_GEMINI_MODEL
-        if self._config["base_url"]:
-            base = self._config["base_url"]
-            url = f"{base}/models/{model}:generateContent"
-        elif api_key.startswith("AQ."):
-            # Google Cloud Vertex AI Express Mode API key (prefix AQ.)
-            url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
-        else:
-            # Google AI Studio Gemini Developer API key (prefix AIza)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
+        url = f"{base}/models/{model}:generateContent"
         body = {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.25},
@@ -441,15 +434,7 @@ class AIBrain:
         api_key, _ = resolve_effective_api_key(self._config)
         if provider == "gemini":
             if not api_key:
-                return False, [], "請先填入 Gemini API Key（AIza...）再讀取可用模型"
-            if api_key.startswith("AQ."):
-                return True, [
-                    "gemini-3.5-flash-lite-preview",
-                    "gemini-3.1-flash-lite-preview",
-                    "gemini-3-flash-preview",
-                    "gemini-2.5-flash-lite",
-                    "gemini-2.5-flash",
-                ], ""
+                return False, [], "請先填入 Gemini API Key（AQ. 或 AIza...）再讀取可用模型"
             base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
             url = f"{base}/models"
             req = Request(url, headers={"x-goog-api-key": api_key}, method="GET")

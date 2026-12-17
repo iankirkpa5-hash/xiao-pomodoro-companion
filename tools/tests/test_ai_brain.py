@@ -182,12 +182,12 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         self.assertIn("generativelanguage.googleapis.com", last_req["url"])
         self.assertEqual(last_req["headers"].get("X-goog-api-key"), "AIzaSy-TEST-KEY")
 
-        # 2b. Vertex AI Express Mode key (prefix AQ.) auto-routes to aiplatform.googleapis.com
-        self._post("/api/ai/config", {"enabled": True, "provider": "gemini", "api_key": "AQ.TEST-VERTEX-KEY"})
+        # 2b. Newer AI Studio key (prefix AQ.) also routes cleanly to generativelanguage.googleapis.com
+        self._post("/api/ai/config", {"enabled": True, "provider": "gemini", "api_key": "AQ.TEST-STUDIO-KEY"})
         tcode2, tres2 = self._post("/api/ai/test")
         self.assertEqual(tcode2, 200)
-        self.assertIn("aiplatform.googleapis.com/v1/publishers/google/models/", self.ai_opener.requests[-1]["url"])
-        self.assertEqual(self.ai_opener.requests[-1]["headers"].get("X-goog-api-key"), "AQ.TEST-VERTEX-KEY")
+        self.assertIn("generativelanguage.googleapis.com/v1beta/models/", self.ai_opener.requests[-1]["url"])
+        self.assertEqual(self.ai_opener.requests[-1]["headers"].get("X-goog-api-key"), "AQ.TEST-STUDIO-KEY")
         # Restore AIza test key for remaining checks
         self._post("/api/ai/config", {"enabled": True, "provider": "gemini", "api_key": "AIzaSy-TEST-KEY"})
 
