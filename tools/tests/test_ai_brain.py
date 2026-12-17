@@ -213,7 +213,7 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         self.assertIn("咖啡杯", vres["answer_zh"])
         self.assertGreater(vres["image_bytes"], 10)
 
-        # 4b. Gemini native voice audio endpoint (/api/ai/voice)
+        # 4b. Gemini native voice audio endpoint (/api/ai/voice) + multi-turn history check
         self.xiao.commands.clear()
         acode, ares = self._post(
             "/api/ai/voice",
@@ -223,6 +223,22 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         self.assertTrue(ares["ok"])
         self.assertEqual(ares["engine"], "gemini")
         self.assertIn("SET_BRIGHTNESS_30", [c["action"] for c in self.xiao.commands])
+        # Multi-turn history should include prior user/model turns inside Gemini contents
+        self.assertGreaterEqual(len(self.ai_opener.requests[-1]["body"]["contents"]), 3)
+
+        # 4c. Reset conversation memory (/api/ai/reset)
+        rcode, rres = self._post("/api/ai/reset")
+        self.assertEqual(rcode, 200)
+        self.assertEqual(rres["history_turns"], 0)
+
+        # 4d. Gemini Live duplex session payload (/api/ai/live-session)
+        lcode, lres = self._post("/api/ai/live-session", {})
+        self.assertEqual(lcode, 200)
+        self.assertTrue(lres["ok"])
+        self.assertIn("BidiGenerateContent", lres["ws_url"])
+        decls = lres["setup"]["setup"]["tools"][0]["functionDeclarations"]
+        decl_names = {d["name"] for d in decls}
+        self.assertEqual(decl_names, {"control_xiao_device", "set_xiao_companion"})
 
         # 5. If Gemini fails (HTTP 500), Gateway smoothly falls back to offline rule parser!
         self.xiao.commands.clear()

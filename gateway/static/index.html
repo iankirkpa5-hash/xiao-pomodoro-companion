@@ -120,6 +120,10 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 .chip-btn:hover{border-color:var(--teal);color:#fff}
 button.listening{background:var(--red);border-color:var(--red);color:#fff;animation:pulse 1.1s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
+.vu-wrap{width:64px;height:10px;background:#0a1525;border:1px solid var(--border);border-radius:999px;overflow:hidden;flex:0 0 auto;display:none}
+.vu-wrap.show{display:block}
+.vu-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--green),var(--amber),var(--red));transition:width .06s linear}
+select.mode-sel{flex:0 0 auto;min-width:155px;padding:7px 9px;font-size:12px}
 
 /* Row 2 Left: Wi-Fi Panel */
 .wifi-summary{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
@@ -186,13 +190,19 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     </div>
   </div>
 
-  <!-- VOICE & NATURAL LANGUAGE COMMAND BAR (v4.0 / v4.1 / v4.2) -->
+  <!-- VOICE & NATURAL LANGUAGE COMMAND BAR (v4.0 / v4.1 / v4.2 / v4.6) -->
   <div class="nl-bar">
-    <button id="btnVoice" class="compact blue" onclick="toggleVoice()">🎙️ 語音指令</button>
-    <input id="nlInput" type="text" placeholder="說出或輸入指令：「開始 45 分鐘專注」「調亮螢幕」「拍一張」「思考中 Build」「現在還剩多久」" onkeydown="if(event.key==='Enter')runNaturalCommand('text')">
+    <select id="rtVoiceMode" class="mode-sel" title="選擇實時語音引擎">
+      <option value="vad" selected>VAD 連續實時語音（穩定）</option>
+      <option value="live">Gemini Live 原生通話</option>
+    </select>
+    <button id="btnRealtime" class="compact green" onclick="toggleRealtimeVoice()">🟢 實時語音</button>
+    <div id="vuWrap" class="vu-wrap" title="即時麥克風音量"><div id="vuFill" class="vu-fill"></div></div>
+    <button id="btnVoice" class="compact blue" onclick="toggleVoice()">🎙️ 單次語音</button>
+    <input id="nlInput" type="text" placeholder="或直接輸入指令：「幫我總結專注」「調暗螢幕並設25分鐘專注」「拍一張」" onkeydown="if(event.key==='Enter')runNaturalCommand('text')">
     <button class="compact primary" onclick="runNaturalCommand('text')">執行</button>
     <button id="btnTts" class="compact green" onclick="toggleTts()">🔊 播報 ON</button>
-    <span id="nlReply" class="nl-reply">語音／自然語言已就緒</span>
+    <span id="nlReply" class="nl-reply">語音／自然語言已就緒（點「🟢 實時語音」即可免按鍵連續對話）</span>
   </div>
 
   <!-- ROW 1: 3-COLUMN BENTO HERO -->
@@ -462,6 +472,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <button class="chip-btn" onclick="quickChat('幫我總結今天專注進度並鼓勵我一下')">今天專注總結</button>
           <button class="chip-btn" onclick="quickChat('我有點累了，調暗螢幕並設25分鐘專注')">累了：調暗+25m</button>
           <button class="chip-btn" onclick="quickChat('在圓屏顯示 Take a break 提醒我喝水')">圓屏提醒喝水</button>
+          <button class="chip-btn" onclick="resetAiChat()">清除對話記憶</button>
         </div>
       </div>
       <div id="aiChatLog" class="chat-log">
@@ -517,6 +528,25 @@ let mediaRecorder = null;
 let mediaChunks = [];
 let aiReadyFlag = false;
 let lastAnnouncedEventId = null;
+
+// v4.6 Real-Time Continuous Voice (VAD) & Gemini Live Duplex state
+let rtActive = false;
+let rtMode = 'vad';
+let rtStream = null;
+let rtAudioCtx = null;
+let rtAnalyser = null;
+let rtVadTimer = null;
+let rtState = 'idle'; // idle | speaking | thinking | tts
+let rtSpeechStart = 0;
+let rtLastLoud = 0;
+let rtLoudHits = 0;
+let rtRecorder = null;
+let rtChunks = [];
+let liveWs = null;
+let liveWorkNode = null;
+let livePlayCtx = null;
+let liveNextPlayAt = 0;
+let liveActiveSources = [];
 let mqttFormHydrated = false;
 let aiFormHydrated = false;
 
@@ -1085,16 +1115,393 @@ async function discoverDevice(){
   }
 }
 
-/* TTS FEEDBACK (v4.2) & VOICE / NATURAL LANGUAGE CONTROL (v4.0 / v4.1) */
-function speakText(text){
-  if (!ttsEnabled || !text || !('speechSynthesis' in window)) return;
+/* TTS FEEDBACK (v4.2) & VOICE / NATURAL LANGUAGE CONTROL (v4.0 / v4.1 / v4.6) */
+function speakText(text, onFinished){
+  if (!ttsEnabled || !text || !('speechSynthesis' in window)){
+    if (onFinished) onFinished();
+    return;
+  }
   try{
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-TW';
     u.rate = 1.05;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      if (onFinished) onFinished();
+    };
+    // Safety fallback in case Chrome misses onend on long utterances
+    const guard = setTimeout(finish, Math.max(4000, text.length * 280));
+    u.onend = finish;
+    u.onerror = finish;
     window.speechSynthesis.speak(u);
-  }catch(_){}
+  }catch(_){
+    if (onFinished) onFinished();
+  }
+}
+
+async function resetAiChat(){
+  await fetch('/api/ai/reset', { method:'POST' });
+  $('aiChatLog').innerHTML = '<div class="chat-msg ai">已清除對話記憶，我們重新開始聊吧！</div>';
+  setToast('已清除 Gemini 多輪對話記憶');
+}
+
+/* v4.6 REAL-TIME VOICE ENGINE: VAD HANDS-FREE + GEMINI LIVE WEBSOCKET */
+function setRealtimeUi(active, label){
+  const btn = $('btnRealtime');
+  btn.textContent = active ? (label || '🔴 結束通話') : '🟢 實時語音';
+  btn.className = active ? 'compact listening' : 'compact green';
+  $('rtVoiceMode').disabled = active;
+  $('vuWrap').classList.toggle('show', active);
+  if (!active) $('vuFill').style.width = '0%';
+}
+
+function toggleRealtimeVoice(){
+  if (rtActive){
+    stopRealtimeVoice();
+    return;
+  }
+  if (!aiReadyFlag){
+    setToast('實時語音需要先啟用 Gemini API Key');
+    return;
+  }
+  rtMode = $('rtVoiceMode').value;
+  if (rtMode === 'live'){
+    startGeminiLiveCall();
+  } else {
+    startVadRealtimeCall();
+  }
+}
+
+function stopRealtimeVoice(){
+  rtActive = false;
+  rtState = 'idle';
+  if (rtVadTimer){ clearInterval(rtVadTimer); rtVadTimer = null; }
+  if (rtRecorder && rtRecorder.state === 'recording'){
+    try{ rtRecorder.stop(); }catch(_){}
+  }
+  rtRecorder = null;
+  if (liveWorkNode){ try{ liveWorkNode.disconnect(); }catch(_){} liveWorkNode = null; }
+  if (liveWs){ try{ liveWs.close(); }catch(_){} liveWs = null; }
+  liveActiveSources.forEach(s => { try{ s.stop(); }catch(_){} });
+  liveActiveSources = [];
+  if (livePlayCtx){ try{ livePlayCtx.close(); }catch(_){} livePlayCtx = null; }
+  if (rtAudioCtx){ try{ rtAudioCtx.close(); }catch(_){} rtAudioCtx = null; }
+  if (rtStream){ rtStream.getTracks().forEach(t => t.stop()); rtStream = null; }
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  setRealtimeUi(false);
+  $('nlReply').textContent = '已結束實時語音通話';
+  setToast('實時語音已關閉');
+}
+
+async function startVadRealtimeCall(){
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    setToast('此瀏覽器不支援麥克風存取');
+    return;
+  }
+  try{
+    rtStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    rtAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = rtAudioCtx.createMediaStreamSource(rtStream);
+    rtAnalyser = rtAudioCtx.createAnalyser();
+    rtAnalyser.fftSize = 1024;
+    src.connect(rtAnalyser);
+
+    rtActive = true;
+    rtState = 'idle';
+    rtLoudHits = 0;
+    setRealtimeUi(true, '🔴 結束通話 (VAD)');
+    $('nlReply').textContent = '🟢 實時語音已開啟（免按鍵）：直接開口對我說話，講完停頓 1 秒即自動回覆！';
+    appendChatBubble('ai', '🟢 已開啟免按鍵實時連續語音模式，直接開口說話即可！');
+
+    const pcmBuf = new Float32Array(rtAnalyser.fftSize);
+    rtVadTimer = setInterval(() => {
+      if (!rtActive || !rtAnalyser) return;
+      rtAnalyser.getFloatTimeDomainData(pcmBuf);
+      let sum = 0;
+      for (let i = 0; i < pcmBuf.length; i++) sum += pcmBuf[i] * pcmBuf[i];
+      const rms = Math.sqrt(sum / pcmBuf.length);
+      const pct = Math.min(100, Math.round(rms * 420));
+      $('vuFill').style.width = pct + '%';
+
+      const now = Date.now();
+      if (rtState === 'idle'){
+        if (rms > 0.022){
+          rtLoudHits++;
+          if (rtLoudHits >= 2){
+            rtLoudHits = 0;
+            beginVadUtterance(now);
+          }
+        } else {
+          rtLoudHits = 0;
+        }
+      } else if (rtState === 'speaking'){
+        if (rms > 0.015){
+          rtLastLoud = now;
+        }
+        const silenceMs = now - rtLastLoud;
+        const durMs = now - rtSpeechStart;
+        if ((silenceMs >= 1150 && durMs >= 450) || durMs >= 12000){
+          finishVadUtterance();
+        }
+      }
+    }, 60);
+  }catch(e){
+    setToast('無法啟動麥克風：' + e.message);
+    stopRealtimeVoice();
+  }
+}
+
+function beginVadUtterance(now){
+  if (!rtStream || !rtActive) return;
+  rtState = 'speaking';
+  rtSpeechStart = now;
+  rtLastLoud = now;
+  rtChunks = [];
+  const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+  rtRecorder = mime ? new MediaRecorder(rtStream, { mimeType: mime }) : new MediaRecorder(rtStream);
+  rtRecorder.ondataavailable = ev => { if (ev.data && ev.data.size > 0) rtChunks.push(ev.data); };
+  rtRecorder.onstop = () => { if (rtActive) submitVadUtterance(); };
+  rtRecorder.start();
+  $('nlReply').textContent = '🎙️ 偵測到說話中...（說完停頓一下自動送出）';
+}
+
+function finishVadUtterance(){
+  if (rtState !== 'speaking') return;
+  rtState = 'thinking';
+  if (rtRecorder && rtRecorder.state === 'recording'){
+    rtRecorder.stop();
+  }
+}
+
+async function submitVadUtterance(){
+  if (!rtChunks.length || !rtActive){
+    rtState = 'idle';
+    return;
+  }
+  const blob = new Blob(rtChunks, { type: (rtRecorder && rtRecorder.mimeType) || 'audio/webm' });
+  if (blob.size < 1200){
+    rtState = 'idle';
+    $('nlReply').textContent = '🟢 聆聽中，直接開口說話...';
+    return;
+  }
+  appendChatBubble('user', '🎙️（實時語音）');
+  $('nlReply').textContent = '🧠 Gemini 思考回覆中...';
+  try{
+    const b64 = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+    const r = await fetch('/api/ai/voice', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ audio_b64: b64, mime_type: blob.type || 'audio/webm' })
+    });
+    const d = await r.json();
+    const reply = d.reply_zh || d.reason || '已收到';
+    $('nlReply').textContent = '[Gemini 實時] ' + reply;
+    appendChatBubble('ai', '[Gemini 實時] ' + reply);
+    if (d.ok && d.ui_action === 'take_photo') takePhoto();
+    else if (d.ok && d.ui_action === 'start_live') startLive();
+    else if (d.ok && d.ui_action === 'stop_live') stopLive();
+    loadOverview();
+
+    if (!rtActive) return;
+    rtState = 'tts';
+    speakText(reply, () => {
+      setTimeout(() => {
+        if (rtActive){
+          rtState = 'idle';
+          rtLoudHits = 0;
+          $('nlReply').textContent = '🟢 聆聽中，請接著說...';
+        }
+      }, 380);
+    });
+  }catch(_){
+    if (rtActive){
+      rtState = 'idle';
+      $('nlReply').textContent = '⚠️ 語音請求逾時，請繼續說話重試...';
+    }
+  }
+}
+
+/* GEMINI LIVE API (NATIVE HUMAN-VOICE FULL DUPLEX WEBSOCKET) */
+function floatToPcm16Base64(float32, inputRate){
+  const targetRate = 16000;
+  const ratio = inputRate / targetRate;
+  const outLen = Math.max(1, Math.floor(float32.length / ratio));
+  const buf = new ArrayBuffer(outLen * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < outLen; i++){
+    const idx = Math.min(float32.length - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, float32[idx]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function playPcm24kBase64(b64){
+  if (!livePlayCtx) return;
+  const bin = atob(b64);
+  const samples = Math.floor(bin.length / 2);
+  const audioBuf = livePlayCtx.createBuffer(1, samples, 24000);
+  const ch = audioBuf.getChannelData(0);
+  for (let i = 0; i < samples; i++){
+    const lo = bin.charCodeAt(i * 2);
+    const hi = bin.charCodeAt(i * 2 + 1);
+    let val = (hi << 8) | lo;
+    if (val >= 0x8000) val -= 0x10000;
+    ch[i] = val / 32768.0;
+  }
+  const src = livePlayCtx.createBufferSource();
+  src.buffer = audioBuf;
+  src.connect(livePlayCtx.destination);
+  const startAt = Math.max(livePlayCtx.currentTime + 0.02, liveNextPlayAt);
+  src.start(startAt);
+  liveNextPlayAt = startAt + audioBuf.duration;
+  liveActiveSources.push(src);
+  src.onended = () => {
+    const idx = liveActiveSources.indexOf(src);
+    if (idx !== -1) liveActiveSources.splice(idx, 1);
+  };
+}
+
+async function handleLiveToolCalls(functionCalls){
+  const responses = [];
+  for (const fc of functionCalls){
+    const args = fc.args || {};
+    let resultObj = { ok: false };
+    try{
+      if (fc.name === 'control_xiao_device'){
+        const r = await fetch('/api/command', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ action: args.action, text: args.text || '', source: 'gemini-live' })
+        });
+        resultObj = await r.json();
+        appendChatBubble('ai', `[Live 控制 XIAO] ${args.action}${args.text ? ' ' + args.text : ''}`);
+      } else if (fc.name === 'set_xiao_companion'){
+        const r = await fetch('/api/companion/state', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ state: args.state, task: args.task || '', push: true, source: 'gemini-live' })
+        });
+        resultObj = await r.json();
+        appendChatBubble('ai', `[Live 圓屏表情] ${args.state} ${args.task || ''}`);
+      }
+      loadOverview();
+    }catch(e){
+      resultObj = { ok: false, error: e.message };
+    }
+    responses.push({ id: fc.id, name: fc.name, response: { result: resultObj } });
+  }
+  if (liveWs && liveWs.readyState === WebSocket.OPEN){
+    liveWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+  }
+}
+
+async function startGeminiLiveCall(){
+  setToast('正在建立 Gemini Live 原生真人語音連線...');
+  $('nlReply').textContent = '🔄 正在連線 Gemini Live WebSocket...';
+  try{
+    const sr = await fetch('/api/ai/live-session', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({}) });
+    const sess = await sr.json();
+    if (!sess.ok){
+      setToast('無法啟動 Gemini Live：' + (sess.reason || 'err'));
+      return;
+    }
+    rtStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    rtAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    livePlayCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    liveNextPlayAt = 0;
+
+    liveWs = new WebSocket(sess.ws_url);
+    liveWs.binaryType = 'arraybuffer';
+    rtActive = true;
+    setRealtimeUi(true, '🔴 掛斷 Live 通話');
+
+    liveWs.onopen = () => {
+      liveWs.send(JSON.stringify(sess.setup));
+      $('nlReply').textContent = '🔄 已連線，等待 Gemini Live 就緒...';
+    };
+
+    liveWs.onmessage = async (ev) => {
+      let text = '';
+      if (typeof ev.data === 'string') text = ev.data;
+      else if (ev.data instanceof Blob) text = await ev.data.text();
+      else text = new TextDecoder().decode(ev.data);
+      let msg = null;
+      try{ msg = JSON.parse(text); }catch(_){ return; }
+
+      if (msg.setupComplete){
+        $('nlReply').textContent = `🟢 Gemini Live 原生語音通話中 (${sess.model}) — 可隨時自然交談或插話！`;
+        appendChatBubble('ai', '🟢 Gemini Live 原生雙工語音通話已接通，直接像打電話一樣聊天吧！');
+        const micSrc = rtAudioCtx.createMediaStreamSource(rtStream);
+        liveWorkNode = rtAudioCtx.createScriptProcessor(4096, 1, 1);
+        liveWorkNode.onaudioprocess = (pe) => {
+          if (!rtActive || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
+          const inp = pe.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inp.length; i++) sum += inp[i] * inp[i];
+          $('vuFill').style.width = Math.min(100, Math.round(Math.sqrt(sum / inp.length) * 420)) + '%';
+          const b64 = floatToPcm16Base64(inp, rtAudioCtx.sampleRate);
+          liveWs.send(JSON.stringify({
+            realtimeInput: { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
+          }));
+        };
+        micSrc.connect(liveWorkNode);
+        liveWorkNode.connect(rtAudioCtx.destination);
+      }
+
+      if (msg.toolCall && msg.toolCall.functionCalls){
+        handleLiveToolCalls(msg.toolCall.functionCalls);
+      }
+
+      const sc = msg.serverContent;
+      if (sc){
+        if (sc.interrupted){
+          liveActiveSources.forEach(s => { try{ s.stop(); }catch(_){} });
+          liveActiveSources = [];
+          liveNextPlayAt = 0;
+        }
+        const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
+        for (const p of parts){
+          if (p.inlineData && p.inlineData.data && String(p.inlineData.mimeType || '').includes('audio/pcm')){
+            playPcm24kBase64(p.inlineData.data);
+          }
+          if (p.text){
+            appendChatBubble('ai', '[Live] ' + p.text);
+          }
+        }
+      }
+    };
+
+    liveWs.onerror = () => {
+      $('nlReply').textContent = '⚠️ Gemini Live WebSocket 連線失敗（建議切換為「VAD 連續實時語音」使用）';
+      setToast('Gemini Live WebSocket 連線受阻，可改切 VAD 穩定模式');
+    };
+    liveWs.onclose = (ev) => {
+      if (rtActive){
+        setToast(`Gemini Live 已斷線 (code=${ev.code})，可切回 VAD 模式`);
+        stopRealtimeVoice();
+      }
+    };
+  }catch(e){
+    setToast('啟動 Gemini Live 失敗：' + e.message);
+    stopRealtimeVoice();
+  }
 }
 
 function toggleTts(){

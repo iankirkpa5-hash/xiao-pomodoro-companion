@@ -994,6 +994,39 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200 if ok_t else 502, {"ok": ok_t, "message": msg_t, "ai": runtime.ai.status_snapshot()})
                 return
 
+            if path == "/api/ai/reset":
+                runtime.ai.reset_history()
+                self._send_json(200, {"ok": True, "history_turns": 0})
+                return
+
+            if path == "/api/ai/live-session":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1"):
+                    self._send_json(403, {"ok": False, "reason": "loopback_only"})
+                    return
+                live_model = None
+                voice_name = "Aoede"
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    body, err = self._read_json_body()
+                    if err is not None:
+                        self._send_json(400, {"ok": False, "reason": err})
+                        return
+                    live_model = body.get("live_model")
+                    voice_name = str(body.get("voice_name") or "Aoede")
+                ctx = runtime._build_ai_device_context()
+                ok_l, sess, err_l = runtime.ai.build_live_session(
+                    device_context=ctx, live_model=live_model, voice_name=voice_name
+                )
+                if not ok_l:
+                    self._send_json(400, {"ok": False, "reason": err_l})
+                    return
+                self._send_json(200, {"ok": True, **sess})
+                return
+
             if path == "/api/ai/voice":
                 body, err = self._read_json_body(max_bytes=2097152)
                 if err is not None:

@@ -24,6 +24,7 @@ from gateway.device_client import (
 )
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-latest"
 DEFAULT_OPENAI_BASE = "http://127.0.0.1:11434/v1"
 DEFAULT_OPENAI_MODEL = "qwen2.5:7b"
 VALID_UI_ACTIONS = frozenset({"take_photo", "start_live", "stop_live"})
@@ -197,6 +198,22 @@ class AIBrain:
             "last_error": "",
             "last_engine": "offline",
         }
+        self._history = []  # Rolling multi-turn memory: list of {"role": "user"|"model", "text": str}
+        self._max_history_turns = 8
+
+    def reset_history(self):
+        self._history.clear()
+
+    def _append_history(self, user_text, model_reply):
+        u = str(user_text or "").strip()[:200]
+        m = str(model_reply or "").strip()[:240]
+        if u:
+            self._history.append({"role": "user", "text": u})
+        if m:
+            self._history.append({"role": "model", "text": m})
+        max_items = self._max_history_turns * 2
+        if len(self._history) > max_items:
+            del self._history[:-max_items]
 
     def configure(self, cfg):
         merged = dict(self._config)
@@ -248,19 +265,26 @@ class AIBrain:
             "key_type": key_type,
             "requests": self._stats["requests"],
             "vision_requests": self._stats["vision_requests"],
+            "history_turns": len(self._history) // 2,
+            "live_model": DEFAULT_GEMINI_LIVE_MODEL,
             "last_engine": self._stats["last_engine"],
             "last_error": self._stats["last_error"],
         }
 
-    def _call_gemini_generate(self, parts, system_text=None, json_mode=False, timeout_s=18.0):
+    def _call_gemini_generate(self, parts, system_text=None, json_mode=False, timeout_s=18.0, history=None):
         api_key, _ = resolve_effective_api_key(self._config)
         if not api_key:
             return False, None, "missing_gemini_api_key"
         model = self._config["model"] or DEFAULT_GEMINI_MODEL
         base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
         url = f"{base}/models/{model}:generateContent"
+        contents = []
+        if history:
+            for h in history:
+                contents.append({"role": h["role"], "parts": [{"text": h["text"]}]})
+        contents.append({"role": "user", "parts": parts})
         body = {
-            "contents": [{"role": "user", "parts": parts}],
+            "contents": contents,
             "generationConfig": {"temperature": 0.25},
         }
         if system_text:
@@ -268,13 +292,26 @@ class AIBrain:
         if json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
 
-        ok, _, data, err = _http_post_json(
+        ok, status_code, data, err = _http_post_json(
             url,
             body,
             headers={"x-goog-api-key": api_key},
             timeout_s=timeout_s,
             opener=self._custom_opener,
         )
+        # Auto-fallback to sibling free-tier Flash-Lite model on temporary 503 high-demand spikes.
+        if not ok and status_code == 503 and not self._config["base_url"]:
+            fallback_model = (
+                "gemini-3.1-flash-lite" if model != "gemini-3.1-flash-lite" else "gemini-2.5-flash-lite"
+            )
+            fb_url = f"{base}/models/{fallback_model}:generateContent"
+            ok, _, data, err = _http_post_json(
+                fb_url,
+                body,
+                headers={"x-goog-api-key": api_key},
+                timeout_s=timeout_s,
+                opener=self._custom_opener,
+            )
         if not ok:
             return False, None, err
 
@@ -329,14 +366,15 @@ class AIBrain:
 
         if provider == "gemini":
             ok, raw_text, err = self._call_gemini_generate(
-                parts=[{"text": prompt}], system_text=SYSTEM_PROMPT, json_mode=True
+                parts=[{"text": prompt}], system_text=SYSTEM_PROMPT, json_mode=True, history=self._history
             )
         elif provider == "openai_compat":
+            msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+            for h in self._history:
+                msgs.append({"role": "assistant" if h["role"] == "model" else "user", "content": h["text"]})
+            msgs.append({"role": "user", "content": prompt})
             ok, raw_text, err = self._call_openai_compat(
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
+                messages=msgs,
                 json_mode=True,
             )
         else:
@@ -352,6 +390,7 @@ class AIBrain:
             self._stats["last_error"] = "invalid_ai_json"
             return False, None, "invalid_ai_json"
 
+        self._append_history(user_text, plan.get("reply_zh", ""))
         self._stats["requests"] += 1
         self._stats["last_engine"] = provider
         self._stats["last_error"] = ""
@@ -377,6 +416,7 @@ class AIBrain:
             system_text=SYSTEM_PROMPT,
             json_mode=True,
             timeout_s=24.0,
+            history=self._history,
         )
         if not ok:
             self._stats["last_error"] = err
@@ -388,10 +428,94 @@ class AIBrain:
             self._stats["last_error"] = "invalid_ai_json"
             return False, None, "invalid_ai_json"
 
+        self._append_history("[語音訊息]", plan.get("reply_zh", ""))
         self._stats["requests"] += 1
         self._stats["last_engine"] = "gemini"
         self._stats["last_error"] = ""
         return True, plan, ""
+
+    def build_live_session(self, device_context=None, live_model=None, voice_name="Aoede"):
+        """Build local-only Gemini Live WebSocket URL & BidiGenerateContentSetup payload."""
+        api_key, _ = resolve_effective_api_key(self._config)
+        if not self.is_ready() or self._config["provider"] != "gemini" or not api_key:
+            return False, None, "gemini_api_key_required"
+        model_id = str(live_model or DEFAULT_GEMINI_LIVE_MODEL).strip()
+        if not model_id.startswith("models/"):
+            model_id = "models/" + model_id
+        ws_url = (
+            "wss://generativelanguage.googleapis.com/ws/"
+            "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            f"?key={api_key}"
+        )
+        ctx_str = json.dumps(device_context or {}, ensure_ascii=False)
+        sys_txt = (
+            "你是 XIAO Pomodoro Companion（桌上型番茄鐘與開發夥伴）的即時語音助理。"
+            "請用自然親切、簡潔的繁體中文像朋友一樣即時對話。"
+            "若使用者想控制番茄鐘、調整螢幕亮度、或切換圓屏陪伴表情，請直接呼叫工具函式。"
+            f"\n目前設備狀態：{ctx_str}"
+        )
+        setup_msg = {
+            "setup": {
+                "model": model_id,
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": str(voice_name or "Aoede")}
+                        }
+                    },
+                },
+                "systemInstruction": {"parts": [{"text": sys_txt}]},
+                "tools": [
+                    {
+                        "functionDeclarations": [
+                            {
+                                "name": "control_xiao_device",
+                                "description": "Send an allowlisted command to the XIAO Pomodoro desk terminal.",
+                                "parameters": {
+                                    "type": "OBJECT",
+                                    "properties": {
+                                        "action": {
+                                            "type": "STRING",
+                                            "enum": [
+                                                "START", "PAUSE", "RESET",
+                                                "SET_FOCUS_25", "SET_FOCUS_45", "SET_FOCUS_50",
+                                                "SET_BRIGHTNESS_30", "SET_BRIGHTNESS_60", "SET_BRIGHTNESS_100",
+                                                "CLEAR_STATS", "SHOW_MESSAGE",
+                                            ],
+                                        },
+                                        "text": {
+                                            "type": "STRING",
+                                            "description": "ASCII message (<=32 chars) only when action is SHOW_MESSAGE",
+                                        },
+                                    },
+                                    "required": ["action"],
+                                },
+                            },
+                            {
+                                "name": "set_xiao_companion",
+                                "description": "Switch the XIAO Round Display colored Coding Companion animation.",
+                                "parameters": {
+                                    "type": "OBJECT",
+                                    "properties": {
+                                        "state": {
+                                            "type": "STRING",
+                                            "enum": ["thinking", "working", "done", "error", "idle"],
+                                        },
+                                        "task": {
+                                            "type": "STRING",
+                                            "description": "Short ASCII task label (<=24 chars)",
+                                        },
+                                    },
+                                    "required": ["state"],
+                                },
+                            },
+                        ]
+                    }
+                ],
+            }
+        }
+        return True, {"ws_url": ws_url, "model": model_id, "setup": setup_msg}, ""
 
     def analyze_image(self, jpeg_bytes, prompt="", device_context=None):
         """Analyze an OV2640 JPEG photo using Gemini or OpenAI-compatible Vision."""
