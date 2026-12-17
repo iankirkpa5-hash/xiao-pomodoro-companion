@@ -247,8 +247,15 @@ class AIBrain:
         if not api_key:
             return False, None, "missing_gemini_api_key"
         model = self._config["model"] or DEFAULT_GEMINI_MODEL
-        base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
-        url = f"{base}/models/{model}:generateContent"
+        if self._config["base_url"]:
+            base = self._config["base_url"]
+            url = f"{base}/models/{model}:generateContent"
+        elif api_key.startswith("AQ."):
+            # Google Cloud Vertex AI Express Mode API key (prefix AQ.)
+            url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
+        else:
+            # Google AI Studio Gemini Developer API key (prefix AIza)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         body = {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.25},
