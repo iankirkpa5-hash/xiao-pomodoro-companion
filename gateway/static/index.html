@@ -357,7 +357,11 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <button id="tabEvents" class="tab-btn active" onclick="switchTab('events')">事件紀錄 <span id="evCount">(0)</span></button>
           <button id="tabCommands" class="tab-btn" onclick="switchTab('commands')">指令稽核 <span id="cmdCount">(0)</span></button>
         </div>
-        <span class="muted">自動每 2 秒同步</span>
+        <div class="row nowrap" style="flex:0 0 auto;gap:5px">
+          <button class="compact" onclick="window.location='/api/export/events.csv?days=30'" title="下載 30 天專注與事件明細 CSV（Excel 友善）">匯出明細 CSV</button>
+          <button class="compact" onclick="window.location='/api/export/summary.csv?days=30'" title="下載 30 天每日專注彙總 CSV">日報 CSV</button>
+          <button class="compact" onclick="window.location='/api/export/report.json?days=30'" title="下載完整 JSON 備份">備份 JSON</button>
+        </div>
       </div>
       <div id="panelEvents" class="table-wrap">
         <table>

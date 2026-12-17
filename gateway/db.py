@@ -1,5 +1,7 @@
 """SQLite persistence layer for the XIAO Pomodoro v3.0 Local Gateway."""
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -352,3 +354,106 @@ class GatewayDB:
                 (str(key), raw),
             )
             self._conn.commit()
+
+    def events_since_days(self, days=30, limit=5000):
+        days = max(1, min(int(days), 365))
+        start_date = (datetime.now(CST_TZ).date() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, received_utc, local_date, device_id, event, mode,
+                       running, remaining, done, rssi, device_time, source
+                FROM events
+                WHERE local_date >= ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (start_date, max(1, min(int(limit), 10000))),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "received_utc": r["received_utc"],
+                "local_date": r["local_date"],
+                "device_id": r["device_id"],
+                "event": r["event"],
+                "mode": r["mode"],
+                "running": None if r["running"] is None else bool(r["running"]),
+                "remaining": r["remaining"],
+                "done": r["done"],
+                "rssi": r["rssi"],
+                "device_time": r["device_time"],
+                "source": r["source"],
+            }
+            for r in rows
+        ]
+
+    def export_events_csv(self, days=30):
+        rows = self.events_since_days(days=days)
+        buf = io.StringIO()
+        buf.write("\ufeff")  # UTF-8 BOM for clean Excel opening on Windows
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(
+            [
+                "id",
+                "received_utc",
+                "local_date",
+                "device_id",
+                "event",
+                "mode",
+                "running",
+                "remaining",
+                "done",
+                "rssi",
+                "device_time",
+                "source",
+            ]
+        )
+        for r in rows:
+            writer.writerow(
+                [
+                    r["id"],
+                    r["received_utc"],
+                    r["local_date"],
+                    r["device_id"],
+                    r["event"],
+                    "" if r["mode"] is None else r["mode"],
+                    "" if r["running"] is None else ("true" if r["running"] else "false"),
+                    "" if r["remaining"] is None else r["remaining"],
+                    "" if r["done"] is None else r["done"],
+                    "" if r["rssi"] is None else r["rssi"],
+                    "" if r["device_time"] is None else r["device_time"],
+                    r["source"],
+                ]
+            )
+        return buf.getvalue()
+
+    def export_summary_csv(self, days=30):
+        summary = self.daily_focus_summary(days=days)
+        buf = io.StringIO()
+        buf.write("\ufeff")
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(
+            [
+                "date",
+                "focus_completed",
+                "focus_started",
+                "break_completed",
+                "companion_events",
+                "total_events",
+                "max_done",
+            ]
+        )
+        for d in summary:
+            writer.writerow(
+                [
+                    d["date"],
+                    d["focus_completed"],
+                    d["focus_started"],
+                    d["break_completed"],
+                    d["companion_events"],
+                    d["total_events"],
+                    d["max_done"],
+                ]
+            )
+        return buf.getvalue()

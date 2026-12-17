@@ -596,6 +596,47 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "mqtt": runtime.mqtt.status_snapshot()})
                 return
 
+            if path == "/api/export/events.csv":
+                days = max(1, min(int(qs.get("days", ["30"])[0]), 365))
+                csv_text = runtime.db.export_events_csv(days=days)
+                self._send_raw(
+                    200,
+                    "text/csv; charset=utf-8",
+                    csv_text.encode("utf-8"),
+                    {"Content-Disposition": f'attachment; filename="xiao-events-{days}d.csv"'},
+                )
+                return
+
+            if path == "/api/export/summary.csv":
+                days = max(1, min(int(qs.get("days", ["30"])[0]), 30))
+                csv_text = runtime.db.export_summary_csv(days=days)
+                self._send_raw(
+                    200,
+                    "text/csv; charset=utf-8",
+                    csv_text.encode("utf-8"),
+                    {"Content-Disposition": f'attachment; filename="xiao-focus-summary-{days}d.csv"'},
+                )
+                return
+
+            if path == "/api/export/report.json":
+                days = max(1, min(int(qs.get("days", ["30"])[0]), 30))
+                report = {
+                    "exported_utc": utc_now_iso(),
+                    "days": days,
+                    "devices": runtime.db.list_devices(),
+                    "daily_summary": runtime.db.daily_focus_summary(days=days),
+                    "events": runtime.db.events_since_days(days=days),
+                    "commands": runtime.db.recent_commands(limit=100),
+                }
+                raw = json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8")
+                self._send_raw(
+                    200,
+                    "application/json; charset=utf-8",
+                    raw,
+                    {"Content-Disposition": f'attachment; filename="xiao-focus-report-{days}d.json"'},
+                )
+                return
+
             if path == "/api/wifi/scan":
                 code, ctype, raw, hdrs = runtime.proxy_device_http("GET", "/api/wifi/scan", timeout_s=4.0)
                 self._send_raw(code, ctype, raw, hdrs)
