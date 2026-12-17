@@ -69,9 +69,12 @@ class FakeAiOpener:
             self.fail_next = False
             raise HTTPError(req.full_url, 500, "Server Error", {}, io.BytesIO(b'{"error":{"message":"quota_exceeded"}}'))
 
-        # Detect vision request (contains inline_data)
+        # Detect vision request (contains image inline_data)
         parts = ((body.get("contents") or [{}])[0]).get("parts") or []
-        is_vision = any(isinstance(p, dict) and "inline_data" in p for p in parts)
+        is_vision = any(
+            isinstance(p, dict) and isinstance(p.get("inline_data"), dict) and str(p["inline_data"].get("mime_type", "")).startswith("image/")
+            for p in parts
+        )
         out_text = "我看到一張乾淨的書桌，上面有一個咖啡杯與 XIAO 裝置。" if is_vision else self.next_text
         return FakeHttpResponse(
             200,
@@ -209,6 +212,17 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         self.assertTrue(vres["ok"])
         self.assertIn("咖啡杯", vres["answer_zh"])
         self.assertGreater(vres["image_bytes"], 10)
+
+        # 4b. Gemini native voice audio endpoint (/api/ai/voice)
+        self.xiao.commands.clear()
+        acode, ares = self._post(
+            "/api/ai/voice",
+            {"audio_b64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEA", "mime_type": "audio/webm"},
+        )
+        self.assertEqual(acode, 200)
+        self.assertTrue(ares["ok"])
+        self.assertEqual(ares["engine"], "gemini")
+        self.assertIn("SET_BRIGHTNESS_30", [c["action"] for c in self.xiao.commands])
 
         # 5. If Gemini fails (HTTP 500), Gateway smoothly falls back to offline rule parser!
         self.xiao.commands.clear()

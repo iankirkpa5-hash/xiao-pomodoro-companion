@@ -357,6 +357,42 @@ class AIBrain:
         self._stats["last_error"] = ""
         return True, plan, ""
 
+    def interpret_audio(self, audio_bytes, mime_type="audio/webm", device_context=None):
+        """Understand spoken voice audio directly via Gemini multimodal audio -> validated JSON plan."""
+        if not self.is_ready():
+            return False, None, "ai_not_configured"
+        if self._config["provider"] != "gemini":
+            return False, None, "audio_requires_gemini"
+        if not audio_bytes:
+            return False, None, "empty_audio"
+
+        ctx_json = json.dumps(device_context or {}, ensure_ascii=False)
+        b64 = base64.b64encode(audio_bytes).decode("ascii")
+        clean_mime = str(mime_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+        ok, raw_text, err = self._call_gemini_generate(
+            parts=[
+                {"text": f"Current XIAO device & 7-day focus context:\n{ctx_json}\n\nListen to the user's voice audio and respond with the required JSON schema:"},
+                {"inline_data": {"mime_type": clean_mime, "data": b64}},
+            ],
+            system_text=SYSTEM_PROMPT,
+            json_mode=True,
+            timeout_s=24.0,
+        )
+        if not ok:
+            self._stats["last_error"] = err
+            return False, None, err
+
+        parsed = extract_json_object(raw_text)
+        plan = sanitize_ai_plan(parsed)
+        if plan is None:
+            self._stats["last_error"] = "invalid_ai_json"
+            return False, None, "invalid_ai_json"
+
+        self._stats["requests"] += 1
+        self._stats["last_engine"] = "gemini"
+        self._stats["last_error"] = ""
+        return True, plan, ""
+
     def analyze_image(self, jpeg_bytes, prompt="", device_context=None):
         """Analyze an OV2640 JPEG photo using Gemini or OpenAI-compatible Vision."""
         if not self.is_ready():

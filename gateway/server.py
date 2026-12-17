@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """XIAO Pomodoro v3.0 Local Gateway server (SQLite + REST API + Dashboard)."""
 import argparse
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -334,6 +335,43 @@ class GatewayRuntime:
             "answer_zh": answer,
             "image_bytes": len(raw),
             "size": hdrs.get("X-Camera-Size") or size,
+        }
+
+    def run_ai_voice(self, audio_bytes, mime_type="audio/webm", device_id=None):
+        if not self.ai.is_ready():
+            return 400, {"ok": False, "reason": "ai_not_configured", "reply_zh": "請先啟用 Gemini AI。"}
+        target_id = device_id or self.default_device_id
+        ctx = self._build_ai_device_context(target_id)
+        ok_ai, plan, err_ai = self.ai.interpret_audio(audio_bytes, mime_type=mime_type, device_context=ctx)
+        if not ok_ai or plan is None:
+            return 502, {"ok": False, "reason": err_ai, "reply_zh": f"語音理解失敗：{err_ai}"}
+
+        results = []
+        overall_ok = True
+        if plan.get("companion") is not None:
+            c = plan["companion"]
+            code_c, res_c = self.update_companion(
+                c["state"], task=c.get("task", ""), device_id=target_id, push=True, source="ai_voice"
+            )
+            results.append({"action": "SET_COMPANION", "http_status": code_c, "result": res_c})
+        for cmd in plan.get("commands") or []:
+            code_d, res_d = self.dispatch_command(
+                target_id, cmd["action"], cmd.get("text", ""), source="ai_voice"
+            )
+            results.append({"action": cmd["action"], "text": cmd.get("text", ""), "http_status": code_d, "result": res_d})
+            if not res_d.get("ok"):
+                overall_ok = False
+        snap = self.ai.status_snapshot()
+        return (200 if overall_ok else 502), {
+            "ok": overall_ok,
+            "engine": snap["provider"],
+            "model": snap["model"],
+            "intent": "ai_voice_plan",
+            "commands": plan.get("commands") or [],
+            "companion": plan.get("companion"),
+            "ui_action": plan.get("ui_action"),
+            "reply_zh": plan.get("reply_zh", "已處理。"),
+            "results": results,
         }
 
     def get_companion_state(self):
@@ -680,12 +718,12 @@ def make_handler(runtime, quiet=False):
             self.end_headers()
             self.wfile.write(raw)
 
-        def _read_json_body(self):
+        def _read_json_body(self, max_bytes=MAX_BODY_BYTES):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return None, "invalid_content_length"
-            if length <= 0 or length > MAX_BODY_BYTES:
+            if length <= 0 or length > max_bytes:
                 return None, "invalid_body_size"
             raw = self.rfile.read(length)
             try:
@@ -954,6 +992,22 @@ def make_handler(runtime, quiet=False):
             if path == "/api/ai/test":
                 ok_t, msg_t = runtime.ai.test_connection()
                 self._send_json(200 if ok_t else 502, {"ok": ok_t, "message": msg_t, "ai": runtime.ai.status_snapshot()})
+                return
+
+            if path == "/api/ai/voice":
+                body, err = self._read_json_body(max_bytes=2097152)
+                if err is not None:
+                    self._send_json(400, {"ok": False, "reason": err})
+                    return
+                b64 = str(body.get("audio_b64") or "").strip()
+                mime = str(body.get("mime_type") or "audio/webm")
+                try:
+                    audio_bytes = base64.b64decode(b64)
+                except Exception:
+                    self._send_json(400, {"ok": False, "reason": "invalid_base64"})
+                    return
+                code, res = runtime.run_ai_voice(audio_bytes, mime_type=mime)
+                self._send_json(code, res)
                 return
 
             if path == "/api/webhook/sync":

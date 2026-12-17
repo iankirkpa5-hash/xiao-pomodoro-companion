@@ -110,7 +110,14 @@ input.ip-input{flex:0 0 132px;min-width:120px;font-variant-numeric:tabular-nums}
 .wh-bar{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px}
 .nl-bar{background:rgba(14,26,46,.92);border:1px solid var(--border);border-radius:var(--radius);padding:9px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .nl-bar input[type=text]{flex:1;min-width:220px}
-.nl-reply{font-size:12px;color:#8ee8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px}
+.nl-reply{font-size:12px;color:#8ee8ff;flex:1 1 100%;line-height:1.45;padding:2px 2px 0}
+.chat-log{max-height:150px;overflow:auto;background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:12px;line-height:1.45}
+.chat-msg{padding:6px 9px;border-radius:9px;max-width:92%;word-break:break-word}
+.chat-msg.user{align-self:flex-end;background:#193558;color:#eaf4ff}
+.chat-msg.ai{align-self:flex-start;background:#11233a;border:1px solid #244062;color:#b8eaff}
+.chat-chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip-btn{flex:0 0 auto;padding:4px 9px;font-size:11px;border-radius:999px;background:#122238;border:1px solid #233c5d;color:#b8d4f0}
+.chip-btn:hover{border-color:var(--teal);color:#fff}
 button.listening{background:var(--red);border-color:var(--red);color:#fff;animation:pulse 1.1s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
 
@@ -451,7 +458,19 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
       </div>
       <div class="topic-box">
         <div id="aiStatsLine" style="color:var(--ink);font-weight:600;margin-bottom:4px">目前引擎：離線規則解析器（無須金鑰即可離線使用）</div>
-        <div>啟用 Gemini 後，上方語音／指令列會自動由 Gemini 理解情境並轉成安全白名單指令，相機區可一鍵點 <b>👁️ AI 看圖</b> 辨識畫面！</div>
+        <div class="chat-chips" style="margin-top:6px">
+          <button class="chip-btn" onclick="quickChat('幫我總結今天專注進度並鼓勵我一下')">今天專注總結</button>
+          <button class="chip-btn" onclick="quickChat('我有點累了，調暗螢幕並設25分鐘專注')">累了：調暗+25m</button>
+          <button class="chip-btn" onclick="quickChat('在圓屏顯示 Take a break 提醒我喝水')">圓屏提醒喝水</button>
+        </div>
+      </div>
+      <div id="aiChatLog" class="chat-log">
+        <div class="chat-msg ai">你好！我是你的 XIAO Gemini 桌面助理，可以在下方打字或按 🎙️ 直接跟我說話。</div>
+      </div>
+      <div class="row nowrap">
+        <button id="btnAiMic" class="compact blue" onclick="toggleVoice()" title="點擊開始錄音，再點一次送給 Gemini 理解">🎙️ 說話</button>
+        <input id="aiChatInput" type="text" placeholder="直接跟 Gemini 對話或下指令..." onkeydown="if(event.key==='Enter')sendAiChat()">
+        <button class="compact primary" onclick="sendAiChat()">送出</button>
       </div>
     </div>
   </div>
@@ -494,6 +513,9 @@ let activeTab = 'events';
 let ttsEnabled = true;
 let recognition = null;
 let voiceListening = false;
+let mediaRecorder = null;
+let mediaChunks = [];
+let aiReadyFlag = false;
 let lastAnnouncedEventId = null;
 let mqttFormHydrated = false;
 let aiFormHydrated = false;
@@ -907,6 +929,7 @@ function renderAiStatus(a){
     if (a.base_url) $('aiBaseUrl').value = a.base_url;
     aiFormHydrated = true;
   }
+  aiReadyFlag = !!(a.enabled && a.ready && a.provider === 'gemini');
   let pillTxt = '僅離線規則', cls = '';
   if (a.enabled && a.ready){
     pillTxt = a.provider === 'gemini' ? `Gemini 就緒 (${a.model})` : `LLM 就緒 (${a.model})`;
@@ -1106,10 +1129,45 @@ function maybeAnnounceNewWebhookEvent(evs){
   }
 }
 
+function appendChatBubble(role, text){
+  const log = $('aiChatLog');
+  if (!log) return;
+  const div = document.createElement('div');
+  div.className = 'chat-msg ' + (role === 'user' ? 'user' : 'ai');
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function quickChat(promptText){
+  $('aiChatInput').value = promptText;
+  sendAiChat();
+}
+
+function sendAiChat(){
+  const t = $('aiChatInput').value.trim();
+  if (!t) return;
+  $('aiChatInput').value = '';
+  runNaturalCommand('chat', t);
+}
+
+function setVoiceButtons(active, label){
+  const b1 = $('btnVoice'), b2 = $('btnAiMic');
+  if (b1){
+    b1.textContent = active ? (label || '⏹️ 點此送出') : '🎙️ 語音指令';
+    b1.className = active ? 'compact listening' : 'compact blue';
+  }
+  if (b2){
+    b2.textContent = active ? '⏹️ 送出' : '🎙️ 說話';
+    b2.className = active ? 'compact listening' : 'compact blue';
+  }
+}
+
 async function runNaturalCommand(source, overrideText){
   const text = (overrideText !== undefined ? overrideText : $('nlInput').value).trim();
   if (!text){ setToast('請先輸入或說出指令'); return; }
-  $('nlReply').textContent = '解析中...';
+  appendChatBubble('user', text);
+  $('nlReply').textContent = '思考中...';
   try{
     const r = await fetch('/api/nl/execute', {
       method:'POST',
@@ -1120,6 +1178,7 @@ async function runNaturalCommand(source, overrideText){
     const engTag = d.engine === 'gemini' ? '[Gemini] ' : (d.engine === 'openai_compat' ? '[LLM] ' : '[規則] ');
     const reply = d.reply_zh || d.reply_en || (d.ok ? '已執行' : d.reason);
     $('nlReply').textContent = engTag + reply;
+    appendChatBubble('ai', engTag + reply);
     setToast(`${engTag}${reply}`);
     speakText(reply);
     if (d.ok && d.ui_action === 'take_photo'){
@@ -1135,14 +1194,81 @@ async function runNaturalCommand(source, overrideText){
     loadOverview();
   }catch(_){
     $('nlReply').textContent = '自然語言指令執行失敗';
+    appendChatBubble('ai', '⚠️ 無法連線至 Gateway');
     setToast('無法連線至 Gateway /api/nl/execute');
   }
 }
 
+async function startGeminiAudioRecording(){
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    setToast('此瀏覽器不支援麥克風錄音');
+    return;
+  }
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaChunks = [];
+    const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+    mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = ev => { if (ev.data && ev.data.size > 0) mediaChunks.push(ev.data); };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      voiceListening = false;
+      setVoiceButtons(false);
+      if (!mediaChunks.length) return;
+      const blob = new Blob(mediaChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      appendChatBubble('user', '🎙️（已送出一段語音）');
+      $('nlReply').textContent = '🎙️ Gemini 正在聽取你的語音...';
+      setToast('Gemini 正在處理語音...');
+      try{
+        const b64 = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+          fr.onerror = reject;
+          fr.readAsDataURL(blob);
+        });
+        const r = await fetch('/api/ai/voice', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ audio_b64: b64, mime_type: blob.type || 'audio/webm' })
+        });
+        const d = await r.json();
+        const reply = d.reply_zh || d.reason || '語音處理完成';
+        $('nlReply').textContent = '[Gemini 語音] ' + reply;
+        appendChatBubble('ai', '[Gemini 語音] ' + reply);
+        setToast('[Gemini 語音] ' + reply);
+        speakText(reply);
+        if (d.ok && d.ui_action === 'take_photo') takePhoto();
+        else if (d.ok && d.ui_action === 'start_live') startLive();
+        else if (d.ok && d.ui_action === 'stop_live') stopLive();
+        loadOverview();
+      }catch(_){
+        $('nlReply').textContent = '語音上傳 Gemini 失敗';
+        appendChatBubble('ai', '⚠️ 語音送出失敗');
+      }
+    };
+    mediaRecorder.start();
+    voiceListening = true;
+    setVoiceButtons(true, '⏹️ 說完點此送出');
+    $('nlReply').textContent = '🎙️ 錄音中... 說完後再點一次按鈕送給 Gemini！';
+  }catch(e){
+    setToast('無法存取麥克風：' + e.message);
+  }
+}
+
 function toggleVoice(){
+  // When Gemini is active, prefer direct MediaRecorder -> Gemini native audio (works reliably behind proxies!).
+  if (aiReadyFlag){
+    if (voiceListening && mediaRecorder && mediaRecorder.state === 'recording'){
+      mediaRecorder.stop();
+      return;
+    }
+    startGeminiAudioRecording();
+    return;
+  }
+
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR){
-    setToast('此瀏覽器不支援 Web Speech 語音辨識（請使用桌面 Chrome / Edge）');
+    setToast('此瀏覽器不支援離線語音辨識（啟用 Gemini 後可直接用麥克風錄音對話）');
     return;
   }
   if (voiceListening && recognition){
@@ -1155,8 +1281,7 @@ function toggleVoice(){
   recognition.maxAlternatives = 1;
   recognition.onstart = () => {
     voiceListening = true;
-    $('btnVoice').textContent = '⏹️ 聆聽中...';
-    $('btnVoice').className = 'compact listening';
+    setVoiceButtons(true, '⏹️ 聆聽中...');
     $('nlReply').textContent = '請說出指令...';
   };
   recognition.onresult = (ev) => {
@@ -1167,12 +1292,13 @@ function toggleVoice(){
     }
   };
   recognition.onerror = (ev) => {
-    setToast('語音辨識錯誤：' + (ev.error || 'unknown'));
+    const msg = ev.error === 'network' ? '瀏覽器內建語音網路受限，請啟用 Gemini 或直接打字對話' : ('語音辨識錯誤：' + ev.error);
+    $('nlReply').textContent = msg;
+    setToast(msg);
   };
   recognition.onend = () => {
     voiceListening = false;
-    $('btnVoice').textContent = '🎙️ 語音指令';
-    $('btnVoice').className = 'compact blue';
+    setVoiceButtons(false);
   };
   recognition.start();
 }
