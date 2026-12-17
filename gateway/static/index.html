@@ -122,10 +122,15 @@ button.listening{background:var(--red);border-color:var(--red);color:#fff;animat
 .ap-meta{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 .wifi-form{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 @media (max-width:600px){.wifi-form{grid-template-columns:1fr}}
-.mqtt-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:14px;align-items:start}
-@media (max-width:960px){.mqtt-grid{grid-template-columns:1fr}}
-.mqtt-inputs{display:grid;grid-template-columns:1.6fr 0.7fr 1fr 1fr 1.2fr;gap:7px}
-@media (max-width:960px){.mqtt-inputs{grid-template-columns:1fr 1fr}}
+.mqtt-grid{display:grid;grid-template-columns:1fr;gap:10px;align-items:start}
+.mqtt-inputs{display:grid;grid-template-columns:1.4fr 0.65fr 1fr 1fr 1.1fr;gap:7px}
+@media (max-width:1100px){.mqtt-inputs{grid-template-columns:1fr 1fr}}
+.ai-inputs{display:grid;grid-template-columns:1.1fr 1.1fr;gap:7px}
+@media (max-width:600px){.ai-inputs{grid-template-columns:1fr}}
+.vision-box{display:none;background:rgba(79,166,248,.1);border:1px solid rgba(79,166,248,.4);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.5;color:#d6ecff}
+.vision-box.show{display:block}
+.bento-ext{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:stretch}
+@media (max-width:1080px){.bento-ext{grid-template-columns:1fr}}
 .topic-box{background:var(--panel);border:1px solid #182b44;border-radius:10px;padding:10px 12px;font-size:11.5px;line-height:1.65;color:var(--muted)}
 .topic-box code{color:#8ee8ff;background:#101f36;padding:1px 5px;border-radius:5px;font-family:ui-monospace,Consolas,monospace}
 .chk{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none}
@@ -160,6 +165,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         <span id="lanPill" class="pill">LAN Checking...</span>
         <span id="blePill" class="pill">BLE 未連線</span>
         <span id="mqttTopPill" class="pill">MQTT 未啟用</span>
+        <span id="aiTopPill" class="pill">AI 離線規則</span>
         <span id="netChip" class="pill">Wi-Fi: --</span>
         <span id="ntpChip" class="pill">NTP: --</span>
       </div>
@@ -246,6 +252,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         </select>
         <button id="btnLive" class="compact blue" onclick="toggleLive()">開始 Live</button>
         <button id="btnSnap" class="compact primary" onclick="takePhoto()">拍一張</button>
+        <button id="btnVision" class="compact amber" onclick="askAiVision()" title="擷取 XIAO 畫面交給 Gemini 視覺辨識並語音播報">👁️ AI 看圖</button>
         <button id="btnSave" class="compact" onclick="savePhoto()" disabled>下載</button>
       </div>
       <div class="cam-stage">
@@ -270,6 +277,7 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         <span id="camMetaText">鏡頭平時自動關閉以保持低溫</span>
         <span id="camMetaRight">72°C 自動保護</span>
       </div>
+      <div id="visionBox" class="vision-box"></div>
     </div>
 
     <!-- CARD 3: CODING COMPANION & ROUND LCD BANNER -->
@@ -378,34 +386,63 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     </div>
   </div>
 
-  <!-- ROW 3: MQTT & HOME ASSISTANT AUTO-DISCOVERY (v2.2) -->
-  <div class="card">
-    <div class="card-head">
-      <div class="card-title">MQTT & Home Assistant 自動整合（v2.2 · 免額外套件）</div>
-      <span id="mqttPill" class="pill">未啟用</span>
-    </div>
-    <div class="mqtt-grid">
-      <div style="display:flex;flex-direction:column;gap:8px">
+  <!-- ROW 3: MQTT (v2.2) + GEMINI / LLM AI BRAIN (v4.4) -->
+  <div class="bento-ext">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">MQTT & Home Assistant 自動整合（v2.2）</div>
+        <span id="mqttPill" class="pill">未啟用</span>
+      </div>
+      <div class="mqtt-grid">
         <div class="mqtt-inputs">
-          <input id="mqttHost" type="text" placeholder="Broker IP（例 192.168.1.10）">
+          <input id="mqttHost" type="text" placeholder="Broker IP（127.0.0.1）">
           <input id="mqttPort" type="text" value="1883" placeholder="1883">
           <input id="mqttUser" type="text" placeholder="帳號（選填）">
           <input id="mqttPass" type="password" placeholder="密碼（留空保留）">
           <input id="mqttPrefix" type="text" value="xiao/pomodoro" placeholder="xiao/pomodoro">
         </div>
         <div class="row" style="justify-content:space-between">
-          <label class="chk"><input id="mqttHaChk" type="checkbox" checked> 啟用 Home Assistant MQTT Auto-Discovery（14 個實體自動註冊）</label>
+          <label class="chk"><input id="mqttHaChk" type="checkbox" checked> HA Auto-Discovery (14 實體)</label>
           <div class="row nowrap" style="flex:0 0 auto">
-            <button class="compact green" onclick="saveMqttConfig(true)">儲存並連線 MQTT</button>
-            <button class="compact blue" onclick="sendHaDiscovery()">重發 HA Discovery</button>
+            <button class="compact green" onclick="saveMqttConfig(true)">連線 MQTT</button>
+            <button class="compact blue" onclick="sendHaDiscovery()">重發 HA</button>
             <button class="compact warn" onclick="saveMqttConfig(false)">停用</button>
           </div>
         </div>
+        <div class="topic-box">
+          <div id="mqttStatsLine" style="color:var(--ink);font-weight:600;margin-bottom:4px">狀態：尚未設定 MQTT Broker</div>
+          <div>發佈：<code id="tState">xiao/pomodoro/state</code> · <code id="tStats">xiao/pomodoro/stats</code> · <code id="tEvent">xiao/pomodoro/event</code></div>
+          <div>訂閱：<code id="tCmd">xiao/pomodoro/command</code> · <code id="tComp">xiao/pomodoro/companion/set</code></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Gemini / LLM 智慧大腦與視覺（v4.4）</div>
+        <span id="aiPill" class="pill">僅離線規則</span>
+      </div>
+      <div class="ai-inputs">
+        <select id="aiProvider" onchange="onAiProviderChange()">
+          <option value="gemini" selected>Google Gemini API（推薦）</option>
+          <option value="openai_compat">本地 Ollama / OpenAI 相容</option>
+          <option value="offline">僅使用離線規則</option>
+        </select>
+        <input id="aiModel" type="text" value="gemini-2.5-flash" placeholder="模型名稱（gemini-2.5-flash）">
+        <input id="aiKey" type="password" placeholder="貼上 Gemini API Key（只存本機 SQLite）">
+        <input id="aiBaseUrl" type="text" placeholder="選填 Base URL（Ollama 填 http://127.0.0.1:11434/v1）">
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <span id="aiKeyNote" class="muted">金鑰僅保存於本機，絕不寫進 XIAO 或 Git</span>
+        <div class="row nowrap" style="flex:0 0 auto">
+          <button class="compact green" onclick="saveAiConfig(true)">儲存並啟用 AI</button>
+          <button class="compact blue" onclick="testAiConn()">測試連線</button>
+          <button class="compact warn" onclick="saveAiConfig(false)">停用</button>
+        </div>
       </div>
       <div class="topic-box">
-        <div id="mqttStatsLine" style="color:var(--ink);font-weight:600;margin-bottom:4px">狀態：尚未設定 MQTT Broker</div>
-        <div>狀態／統計／事件：<code id="tState">xiao/pomodoro/state</code> · <code id="tStats">xiao/pomodoro/stats</code> · <code id="tEvent">xiao/pomodoro/event</code></div>
-        <div>遠端控制訂閱：<code id="tCmd">xiao/pomodoro/command</code> · <code id="tComp">xiao/pomodoro/companion/set</code></div>
+        <div id="aiStatsLine" style="color:var(--ink);font-weight:600;margin-bottom:4px">目前引擎：離線規則解析器（無須金鑰即可離線使用）</div>
+        <div>啟用 Gemini 後，上方語音／指令列會自動由 Gemini 理解情境並轉成安全白名單指令，相機區可一鍵點 <b>👁️ AI 看圖</b> 辨識畫面！</div>
       </div>
     </div>
   </div>
@@ -450,6 +487,7 @@ let recognition = null;
 let voiceListening = false;
 let lastAnnouncedEventId = null;
 let mqttFormHydrated = false;
+let aiFormHydrated = false;
 
 // Optional Web Bluetooth state (works natively on http://127.0.0.1:8800/)
 let bleDevice = null;
@@ -623,6 +661,9 @@ async function loadOverview(){
 
     if (d.mqtt){
       renderMqttStatus(d.mqtt);
+    }
+    if (d.ai){
+      renderAiStatus(d.ai);
     }
   }catch(_){
     setToast('Gateway 同步失敗，請確認 gateway/server.py 仍在執行');
@@ -811,6 +852,123 @@ async function sendHaDiscovery(){
   }
 }
 
+/* GEMINI / LLM AI BRAIN & VISION (v4.4) */
+function onAiProviderChange(){
+  const p = $('aiProvider').value;
+  if (p === 'gemini' && (!$('aiModel').value || $('aiModel').value === 'qwen2.5:7b')){
+    $('aiModel').value = 'gemini-2.5-flash';
+    $('aiBaseUrl').value = '';
+  } else if (p === 'openai_compat'){
+    if (!$('aiModel').value || $('aiModel').value.startsWith('gemini')) $('aiModel').value = 'qwen2.5:7b';
+    if (!$('aiBaseUrl').value) $('aiBaseUrl').value = 'http://127.0.0.1:11434/v1';
+  }
+}
+
+function renderAiStatus(a){
+  if (!aiFormHydrated){
+    $('aiProvider').value = a.provider || 'gemini';
+    if (a.model) $('aiModel').value = a.model;
+    if (a.base_url) $('aiBaseUrl').value = a.base_url;
+    aiFormHydrated = true;
+  }
+  let pillTxt = '僅離線規則', cls = '';
+  if (a.enabled && a.ready){
+    pillTxt = a.provider === 'gemini' ? `Gemini 就緒 (${a.model})` : `LLM 就緒 (${a.model})`;
+    cls = 'ok';
+  } else if (a.enabled){
+    pillTxt = '尚未填入 API Key';
+    cls = 'amber';
+  }
+  $('aiPill').textContent = pillTxt;
+  $('aiPill').className = 'pill ' + cls;
+  $('aiTopPill').textContent = (a.enabled && a.ready) ? (a.provider === 'gemini' ? 'AI: Gemini' : 'AI: LLM') : 'AI: 離線規則';
+  $('aiTopPill').className = 'pill ' + cls;
+
+  $('aiKeyNote').textContent = a.has_api_key
+    ? `金鑰狀態：已設定（來源：${a.key_source === 'env' ? '環境變數' : '本機 SQLite'} · 留空保留）`
+    : '金鑰僅保存於本機，絕不寫進 XIAO 或 Git';
+
+  if (a.enabled && a.ready){
+    $('aiStatsLine').textContent = `引擎：${a.provider} / ${a.model} · 對話 ${a.requests} 次 · 視覺看圖 ${a.vision_requests} 次${a.last_error ? ' · 上次錯誤: ' + a.last_error : ''}`;
+  } else {
+    $('aiStatsLine').textContent = `目前引擎：離線規則解析器${a.last_error ? '（上次 AI 錯誤：' + a.last_error + '）' : '（填入 Gemini API Key 即可升級智慧管家與看圖）'}`;
+  }
+}
+
+async function saveAiConfig(enable){
+  const provider = $('aiProvider').value;
+  const model = $('aiModel').value.trim();
+  const api_key = $('aiKey').value.trim();
+  const base_url = $('aiBaseUrl').value.trim();
+  setToast(enable ? '正在儲存並啟用 AI 設定...' : '正在切回離線規則模式...');
+  const payload = { enabled: !!enable, provider, model, base_url };
+  if (api_key) payload.api_key = api_key;
+  try{
+    const r = await fetch('/api/ai/config', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    const d = await r.json();
+    $('aiKey').value = '';
+    if (d.ok){
+      renderAiStatus(d.ai);
+      setToast(d.ai.ready ? `已啟用 ${d.ai.provider} (${d.ai.model})！` : (enable ? '已儲存，但尚未偵測到 API Key' : '已停用外部 AI，切回離線規則'));
+    }
+  }catch(_){
+    setToast('儲存 AI 設定失敗');
+  }
+}
+
+async function testAiConn(){
+  setToast('正在測試 AI 模型連線...');
+  try{
+    const r = await fetch('/api/ai/test', { method:'POST' });
+    const d = await r.json();
+    if (d.ok){
+      setToast(`AI 連線成功！回覆：「${d.message}」`);
+      speakText('Gemini 連線成功！');
+    } else {
+      setToast('AI 測試失敗：' + (d.message || 'unknown'));
+    }
+    loadOverview();
+  }catch(_){
+    setToast('AI 連線測試請求失敗');
+  }
+}
+
+async function askAiVision(){
+  if (!lanOnline){ setToast('AI 看圖需要 XIAO 連上 LAN Wi-Fi'); return; }
+  const customPrompt = $('nlInput').value.trim();
+  const box = $('visionBox');
+  box.textContent = '👁️ 正在透過 XIAO 相機取景並交由 Gemini 視覺分析...';
+  box.classList.add('show');
+  $('btnVision').disabled = true;
+  setToast('AI 視覺分析中...');
+  try{
+    const r = await fetch('/api/ai/vision', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ prompt: customPrompt, size: 'VGA', prefer_live_grab: true })
+    });
+    const d = await r.json();
+    if (d.ok){
+      box.innerHTML = `<b>👁️ ${d.provider === 'gemini' ? 'Gemini Vision' : 'AI Vision'} (${d.size} · ${(d.image_bytes/1024).toFixed(1)} KB)：</b>${d.answer_zh}`;
+      setToast('AI 看圖完成');
+      speakText(d.answer_zh);
+    } else {
+      box.textContent = '⚠️ ' + (d.answer_zh || d.reason || '視覺分析失敗');
+      setToast('AI 看圖失敗：' + (d.reason || 'err'));
+    }
+    loadOverview();
+  }catch(_){
+    box.textContent = '⚠️ AI 視覺請求失敗';
+    setToast('AI 視覺請求失敗');
+  }finally{
+    $('btnVision').disabled = false;
+  }
+}
+
 /* mDNS AUTO-DISCOVERY (v3.2) */
 async function discoverDevice(){
   setToast('正在透過 mDNS (xiao-pomodoro.local) 搜尋 XIAO...');
@@ -885,9 +1043,10 @@ async function runNaturalCommand(source, overrideText){
       body:JSON.stringify({ text, source: source || 'nl' })
     });
     const d = await r.json();
+    const engTag = d.engine === 'gemini' ? '[Gemini] ' : (d.engine === 'openai_compat' ? '[LLM] ' : '[規則] ');
     const reply = d.reply_zh || d.reply_en || (d.ok ? '已執行' : d.reason);
-    $('nlReply').textContent = reply;
-    setToast(`[${d.intent || 'nl'}] ${reply}`);
+    $('nlReply').textContent = engTag + reply;
+    setToast(`${engTag}${reply}`);
     speakText(reply);
     if (d.ok && d.ui_action === 'take_photo'){
       takePhoto();

@@ -1,0 +1,214 @@
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from gateway.ai_brain import (
+    extract_json_object,
+    is_local_or_lan_url,
+    sanitize_ai_plan,
+)
+from gateway.server import create_gateway_server
+
+
+class FakeHttpResponse:
+    def __init__(self, status, obj):
+        self.status = status
+        self._raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FakeAiOpener:
+    """Captures outgoing Gemini/OpenAI HTTP requests and returns deterministic responses."""
+
+    def __init__(self):
+        self.requests = []
+        self.fail_next = False
+        self.next_text = json.dumps(
+            {
+                "reply_zh": "好的，已調暗螢幕並開始 25 分鐘專注，加油！",
+                "commands": [
+                    {"action": "SET_BRIGHTNESS_30", "text": ""},
+                    {"action": "FORMAT_FLASH", "text": ""},
+                    {"action": "SET_FOCUS_25", "text": ""},
+                    {"action": "START", "text": ""},
+                ],
+                "companion": {"state": "working", "task": "Focus 25m"},
+                "ui_action": None,
+            },
+            ensure_ascii=False,
+        )
+
+    def open(self, req, timeout=10.0):
+        body = json.loads(req.data.decode("utf-8")) if req.data else {}
+        self.requests.append(
+            {
+                "url": req.full_url,
+                "headers": dict(req.header_items()),
+                "body": body,
+            }
+        )
+        if self.fail_next:
+            self.fail_next = False
+            raise HTTPError(req.full_url, 500, "Server Error", {}, io.BytesIO(b'{"error":{"message":"quota_exceeded"}}'))
+
+        # Detect vision request (contains inline_data)
+        parts = ((body.get("contents") or [{}])[0]).get("parts") or []
+        is_vision = any(isinstance(p, dict) and "inline_data" in p for p in parts)
+        out_text = "我看到一張乾淨的書桌，上面有一個咖啡杯與 XIAO 裝置。" if is_vision else self.next_text
+        return FakeHttpResponse(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": out_text}]}}]},
+        )
+
+
+class FakeXiaoClient:
+    def __init__(self):
+        self.commands = []
+
+    def fetch_status(self, host):
+        return True, {
+            "device": "xiao-pomodoro",
+            "mode": "Focus",
+            "running": False,
+            "remaining": 1500,
+            "done": 5,
+            "focus_minutes": 25,
+            "brightness": 60,
+            "mic": "Quiet",
+            "wifi": {"connected": True, "rssi": -40, "ip": "192.168.1.6"},
+        }, "ok"
+
+    def send_command(self, host, action, text=None):
+        self.commands.append({"action": action, "text": text})
+        return {"ok": True, "applied": True, "http_status": 200, "reason": "applied"}
+
+    def proxy_request(self, host, method, path, body=None, timeout_s=None, extra_header_names=()):
+        if path.startswith("/api/camera/snapshot"):
+            return 200, "image/jpeg", b"\xff\xd8\xff\xe0FAKEVISION\xff\xd9", {"X-Camera-Width": "640", "X-Camera-Height": "480"}
+        return 200, "application/json", b'{"ok":true}', {}
+
+
+class AiBrainUnitTests(unittest.TestCase):
+    def test_proxy_routing_classification(self):
+        self.assertTrue(is_local_or_lan_url("http://127.0.0.1:11434/v1"))
+        self.assertTrue(is_local_or_lan_url("http://localhost:11434/v1"))
+        self.assertTrue(is_local_or_lan_url("http://192.168.1.50:11434/v1"))
+        self.assertFalse(is_local_or_lan_url("https://generativelanguage.googleapis.com/v1beta"))
+
+    def test_extract_json_and_allowlist_sanitization(self):
+        fenced = 'Sure!\n```json\n{"reply_zh":"你好","commands":[{"action":"START"},{"action":"DROP_DB"}]}\n```'
+        obj = extract_json_object(fenced)
+        self.assertIsNotNone(obj)
+        plan = sanitize_ai_plan(obj)
+        self.assertEqual(plan["reply_zh"], "你好")
+        self.assertEqual(plan["commands"], [{"action": "START", "text": ""}])
+        self.assertEqual(plan["rejected_actions"], ["DROP_DB"])
+
+
+class GeminiGatewayIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.xiao = FakeXiaoClient()
+        self.ai_opener = FakeAiOpener()
+        self.server, self.runtime = create_gateway_server(
+            host="127.0.0.1",
+            port=0,
+            db_path=Path(self._tmp.name) / "ai.db",
+            device_host="192.168.1.6",
+            poll_interval_s=0,
+            client=self.xiao,
+            ai_opener=self.ai_opener,
+            quiet=True,
+        )
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.opener = build_opener(ProxyHandler({}))
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self):
+        self.runtime.mqtt.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.runtime.db.close()
+        self._tmp.cleanup()
+
+    def _post(self, path, payload=None):
+        raw = json.dumps(payload).encode("utf-8") if payload is not None else b""
+        req = Request(
+            self.base_url + path,
+            data=raw,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.opener.open(req, timeout=4.0) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_gemini_config_chat_vision_and_offline_fallback(self):
+        # 1. Configure Gemini API Key -> masked in response
+        code, cfg = self._post(
+            "/api/ai/config",
+            {"enabled": True, "provider": "gemini", "model": "gemini-2.5-flash", "api_key": "AIzaSy-TEST-KEY"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(cfg["ai"]["ready"])
+        self.assertTrue(cfg["ai"]["has_api_key"])
+        self.assertNotIn("api_key", cfg["ai"])
+
+        # 2. Test connection sends header x-goog-api-key (never in URL)
+        tcode, tres = self._post("/api/ai/test")
+        self.assertEqual(tcode, 200)
+        self.assertTrue(tres["ok"])
+        last_req = self.ai_opener.requests[-1]
+        self.assertNotIn("AIzaSy-TEST-KEY", last_req["url"])
+        self.assertEqual(last_req["headers"].get("X-goog-api-key"), "AIzaSy-TEST-KEY")
+
+        # 3. Smart NL command via Gemini strips hallucinated FORMAT_FLASH and executes valid actions
+        self.xiao.commands.clear()
+        ncode, nres = self._post("/api/nl/execute", {"text": "我累了，調暗螢幕專注25分鐘"})
+        self.assertEqual(ncode, 200)
+        self.assertEqual(nres["engine"], "gemini")
+        self.assertEqual(nres["rejected_actions"], ["FORMAT_FLASH"])
+        sent_actions = [c["action"] for c in self.xiao.commands]
+        self.assertIn("SET_COMPANION", sent_actions)
+        self.assertIn("SET_BRIGHTNESS_30", sent_actions)
+        self.assertIn("SET_FOCUS_25", sent_actions)
+        self.assertNotIn("FORMAT_FLASH", sent_actions)
+
+        # 4. Gemini Vision captures XIAO JPEG and returns spoken zh-Hant description
+        vcode, vres = self._post("/api/ai/vision", {"prompt": "看看桌上有什麼", "size": "VGA"})
+        self.assertEqual(vcode, 200)
+        self.assertTrue(vres["ok"])
+        self.assertIn("咖啡杯", vres["answer_zh"])
+        self.assertGreater(vres["image_bytes"], 10)
+
+        # 5. If Gemini fails (HTTP 500), Gateway smoothly falls back to offline rule parser!
+        self.xiao.commands.clear()
+        self.ai_opener.fail_next = True
+        fcode, fres = self._post("/api/nl/execute", {"text": "暫停"})
+        self.assertEqual(fcode, 200)
+        self.assertEqual(fres["engine"], "rules")
+        self.assertIn("http_500", fres["ai_fallback_reason"])
+        self.assertEqual(self.xiao.commands[-1]["action"], "PAUSE")
+
+
+if __name__ == "__main__":
+    unittest.main()

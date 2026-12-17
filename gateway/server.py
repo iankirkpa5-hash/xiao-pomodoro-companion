@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from gateway.ai_brain import AIBrain
 from gateway.db import GatewayDB, utc_now_iso
 from gateway.device_client import (
     XiaoDeviceClient,
@@ -121,6 +122,7 @@ class GatewayRuntime:
         default_host=None,
         poll_interval_s=5.0,
         listen_port=8800,
+        ai_opener=None,
     ):
         self.db = db
         self.client = client or XiaoDeviceClient()
@@ -147,6 +149,10 @@ class GatewayRuntime:
         saved_mqtt = self.db.get_setting("mqtt_config")
         if isinstance(saved_mqtt, dict):
             self.mqtt.configure(saved_mqtt)
+        self.ai = AIBrain(opener=ai_opener)
+        saved_ai = self.db.get_setting("ai_config")
+        if isinstance(saved_ai, dict):
+            self.ai.configure(saved_ai)
 
     def _handle_mqtt_inbound(self, parsed):
         if not isinstance(parsed, dict):
@@ -218,6 +224,117 @@ class GatewayRuntime:
         self.mqtt.configure(new_cfg)
         self._publish_mqtt_telemetry(force=True)
         return self.mqtt.status_snapshot()
+
+    def configure_ai(self, body):
+        existing = self.db.get_setting("ai_config") or {}
+        new_cfg = dict(existing)
+        for key in ("enabled", "provider", "model", "base_url"):
+            if key in body and body[key] is not None:
+                new_cfg[key] = body[key]
+        if body.get("clear_api_key"):
+            new_cfg["api_key"] = ""
+        elif "api_key" in body and str(body["api_key"]).strip():
+            new_cfg["api_key"] = str(body["api_key"]).strip()
+        self.db.set_setting("ai_config", new_cfg)
+        self.ai.configure(new_cfg)
+        return self.ai.status_snapshot()
+
+    def _build_ai_device_context(self, device_id=None):
+        target_id = device_id or self.default_device_id
+        dev = self.db.get_device(target_id)
+        st = (dev or {}).get("status") or {}
+        wifi = st.get("wifi") or {}
+        daily = self.db.daily_focus_summary(days=7)
+        return {
+            "online": bool((dev or {}).get("online")),
+            "mode": st.get("mode", "Focus"),
+            "running": bool(st.get("running", False)),
+            "remaining_seconds": int(st.get("remaining") or 0),
+            "done_today": int(st.get("done") or 0),
+            "focus_minutes": int(st.get("focus_minutes") or 25),
+            "brightness": int(st.get("brightness") or 60),
+            "mic": st.get("mic", "Quiet"),
+            "rssi_dbm": wifi.get("rssi"),
+            "companion_state": self.get_companion_state().get("state", "idle"),
+            "week_focus_completed": sum(d["focus_completed"] for d in daily),
+            "daily_7d": [{"date": d["date"], "completed": d["focus_completed"]} for d in daily],
+        }
+
+    def capture_camera_jpeg(self, size="VGA", prefer_live_grab=True, device_id=None):
+        safe_size = str(size or "VGA").upper()
+        if safe_size not in ("QVGA", "VGA", "SVGA", "UXGA"):
+            safe_size = "VGA"
+        if prefer_live_grab and safe_size in ("QVGA", "VGA"):
+            live_bytes, live_sz = self.get_last_stream_jpeg(max_age_s=6.0)
+            if live_bytes:
+                return 200, "image/jpeg", live_bytes, {"X-Camera-Mode": "live-grab", "X-Camera-Size": live_sz or safe_size}
+
+        cam_headers = (
+            "X-Camera-Width",
+            "X-Camera-Height",
+            "X-Camera-Capture-Ms",
+            "X-Camera-Temp-C",
+        )
+        if self.is_stream_active():
+            self.proxy_device_http("POST", "/api/camera/stream/stop", device_id=device_id, timeout_s=4.0)
+            time.sleep(1.55)
+        code, ctype, raw, hdrs = self.proxy_device_http(
+            "GET",
+            f"/api/camera/snapshot?size={safe_size}",
+            device_id=device_id,
+            timeout_s=10.0,
+            extra_header_names=cam_headers,
+        )
+        retries = 0
+        while code in (409, 429) and retries < 4:
+            if code == 409:
+                self.proxy_device_http("POST", "/api/camera/stream/stop", device_id=device_id, timeout_s=4.0)
+            time.sleep(0.45)
+            retries += 1
+            code, ctype, raw, hdrs = self.proxy_device_http(
+                "GET",
+                f"/api/camera/snapshot?size={safe_size}",
+                device_id=device_id,
+                timeout_s=10.0,
+                extra_header_names=cam_headers,
+            )
+        return code, ctype, raw, hdrs
+
+    def run_ai_vision(self, prompt="", size="VGA", prefer_live_grab=True, device_id=None):
+        if not self.ai.is_ready():
+            return 400, {"ok": False, "reason": "ai_not_configured", "answer_zh": "請先在底部卡片填入 Gemini API Key 並啟用 AI。"}
+        code, ctype, raw, hdrs = self.capture_camera_jpeg(
+            size=size, prefer_live_grab=prefer_live_grab, device_id=device_id
+        )
+        if code != 200 or "jpeg" not in str(ctype).lower() or not raw.startswith(b"\xff\xd8"):
+            return 502, {"ok": False, "reason": f"camera_capture_failed_http_{code}", "answer_zh": "無法從 XIAO 相機擷取畫面，請確認設備在線。"}
+
+        ctx = self._build_ai_device_context(device_id)
+        ok, answer, err = self.ai.analyze_image(raw, prompt=prompt, device_context=ctx)
+        if not ok:
+            return 502, {"ok": False, "reason": err, "answer_zh": f"Gemini 視覺分析失敗：{err}"}
+
+        snap = self.ai.status_snapshot()
+        saved = self.db.record_event(
+            {
+                "device": device_id or self.default_device_id,
+                "event": "AI_VISION",
+                "mode": snap["provider"],
+                "prompt": str(prompt or "")[:80],
+                "answer": answer[:160],
+            },
+            source="ai_vision",
+        )
+        self.mqtt.publish_event(saved)
+        return 200, {
+            "ok": True,
+            "provider": snap["provider"],
+            "model": snap["model"],
+            "prompt": str(prompt or ""),
+            "answer_zh": answer,
+            "image_bytes": len(raw),
+            "size": hdrs.get("X-Camera-Size") or size,
+        }
 
     def get_companion_state(self):
         with self._companion_lock:
@@ -402,12 +519,57 @@ class GatewayRuntime:
             "test_queued": test_queued,
         }
 
-    def execute_natural_language(self, text, device_id=None, source="nl"):
-        parsed = parse_natural_command(text)
+    def execute_natural_language(self, text, device_id=None, source="nl", use_ai=True):
+        target_id = device_id or self.default_device_id
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return 400, {**parse_natural_command(""), "engine": "rules"}
+
+        ai_fallback_reason = None
+        if use_ai and self.ai.is_ready():
+            ctx = self._build_ai_device_context(target_id)
+            ok_ai, plan, err_ai = self.ai.interpret_command(clean_text, ctx)
+            if ok_ai and plan is not None:
+                results = []
+                overall_ok = True
+                if plan.get("companion") is not None:
+                    c = plan["companion"]
+                    code_c, res_c = self.update_companion(
+                        c["state"], task=c.get("task", ""), device_id=target_id, push=True, source="ai"
+                    )
+                    results.append({"action": "SET_COMPANION", "http_status": code_c, "result": res_c})
+                for cmd in plan.get("commands") or []:
+                    code_d, res_d = self.dispatch_command(
+                        target_id, cmd["action"], cmd.get("text", ""), source="ai"
+                    )
+                    results.append({"action": cmd["action"], "text": cmd.get("text", ""), "http_status": code_d, "result": res_d})
+                    if not res_d.get("ok"):
+                        overall_ok = False
+                snap = self.ai.status_snapshot()
+                return (200 if overall_ok else 502), {
+                    "ok": overall_ok,
+                    "engine": snap["provider"],
+                    "model": snap["model"],
+                    "intent": "ai_plan",
+                    "commands": plan.get("commands") or [],
+                    "companion": plan.get("companion"),
+                    "ui_action": plan.get("ui_action"),
+                    "query_status": False,
+                    "reply_zh": plan.get("reply_zh", "已處理。"),
+                    "reply_en": "",
+                    "rejected_actions": plan.get("rejected_actions") or [],
+                    "results": results,
+                    "reason": "ok",
+                }
+            ai_fallback_reason = err_ai
+
+        parsed = parse_natural_command(clean_text)
         if not parsed["ok"]:
+            if ai_fallback_reason:
+                parsed["ai_fallback_reason"] = ai_fallback_reason
+            parsed["engine"] = "rules"
             return 400, parsed
 
-        target_id = device_id or self.default_device_id
         results = []
 
         if parsed["query_status"]:
@@ -421,7 +583,7 @@ class GatewayRuntime:
             zh, en = format_status_reply(st)
             parsed["reply_zh"] = zh
             parsed["reply_en"] = en
-            return 200, {**parsed, "results": results}
+            return 200, {**parsed, "engine": "rules", "ai_fallback_reason": ai_fallback_reason, "results": results}
 
         if parsed["companion"] is not None:
             c = parsed["companion"]
@@ -429,7 +591,7 @@ class GatewayRuntime:
                 c["state"], task=c.get("task", ""), device_id=target_id, push=True, source=source
             )
             results.append({"action": "SET_COMPANION", "http_status": code, "result": res})
-            return code, {**parsed, "results": results}
+            return code, {**parsed, "engine": "rules", "ai_fallback_reason": ai_fallback_reason, "results": results}
 
         overall_ok = True
         for cmd in parsed["commands"]:
@@ -441,7 +603,13 @@ class GatewayRuntime:
                     parsed["reply_zh"] = "XIAO 目前正在設定或相機畫面中，請先返回番茄鐘主頁。"
                     parsed["reply_en"] = "XIAO is currently busy in a local menu or camera view."
 
-        return (200 if overall_ok else 502), {**parsed, "ok": overall_ok, "results": results}
+        return (200 if overall_ok else 502), {
+            **parsed,
+            "ok": overall_ok,
+            "engine": "rules",
+            "ai_fallback_reason": ai_fallback_reason,
+            "results": results,
+        }
 
     def discover_device(self, hostname="xiao-pomodoro.local", device_id=None, resolver=None):
         target_id = device_id or self.default_device_id
@@ -578,6 +746,7 @@ def make_handler(runtime, quiet=False):
                         "companion": runtime.get_companion_state(),
                         "gateway_webhook_url": runtime.suggested_webhook_url(),
                         "mqtt": runtime.mqtt.status_snapshot(),
+                        "ai": runtime.ai.status_snapshot(),
                     },
                 )
                 return
@@ -594,6 +763,10 @@ def make_handler(runtime, quiet=False):
 
             if path == "/api/mqtt/status":
                 self._send_json(200, {"ok": True, "mqtt": runtime.mqtt.status_snapshot()})
+                return
+
+            if path == "/api/ai/status":
+                self._send_json(200, {"ok": True, "ai": runtime.ai.status_snapshot()})
                 return
 
             if path == "/api/export/events.csv":
@@ -644,37 +817,7 @@ def make_handler(runtime, quiet=False):
 
             if path == "/api/camera/snapshot":
                 size = str(qs.get("size", ["QVGA"])[0]).upper()
-                if size not in ("QVGA", "VGA", "SVGA", "UXGA"):
-                    size = "QVGA"
-                cam_headers = (
-                    "X-Camera-Width",
-                    "X-Camera-Height",
-                    "X-Camera-Capture-Ms",
-                    "X-Camera-Temp-C",
-                )
-                # If a live stream is currently active, stop it cleanly before taking a still snapshot.
-                if runtime.is_stream_active():
-                    runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
-                    time.sleep(1.55)
-                code, ctype, raw, hdrs = runtime.proxy_device_http(
-                    "GET",
-                    f"/api/camera/snapshot?size={size}",
-                    timeout_s=10.0,
-                    extra_header_names=cam_headers,
-                )
-                # Tightly retry 409 (stream closing) or 429 (remaining cooldown) without overshooting.
-                retries = 0
-                while code in (409, 429) and retries < 4:
-                    if code == 409:
-                        runtime.proxy_device_http("POST", "/api/camera/stream/stop", timeout_s=4.0)
-                    time.sleep(0.45)
-                    retries += 1
-                    code, ctype, raw, hdrs = runtime.proxy_device_http(
-                        "GET",
-                        f"/api/camera/snapshot?size={size}",
-                        timeout_s=10.0,
-                        extra_header_names=cam_headers,
-                    )
+                code, ctype, raw, hdrs = runtime.capture_camera_jpeg(size=size, prefer_live_grab=False)
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
@@ -803,6 +946,11 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": sent > 0, "entities_queued": sent, "mqtt": runtime.mqtt.status_snapshot()})
                 return
 
+            if path == "/api/ai/test":
+                ok_t, msg_t = runtime.ai.test_connection()
+                self._send_json(200 if ok_t else 502, {"ok": ok_t, "message": msg_t, "ai": runtime.ai.status_snapshot()})
+                return
+
             if path == "/api/webhook/sync":
                 custom_url = None
                 send_test = True
@@ -890,13 +1038,29 @@ def make_handler(runtime, quiet=False):
                 text = body.get("text", "")
                 device_id = body.get("device_id") or runtime.default_device_id
                 source = str(body.get("source") or "nl")
-                code, res = runtime.execute_natural_language(text, device_id=device_id, source=source)
+                use_ai = bool(body.get("use_ai", True))
+                code, res = runtime.execute_natural_language(
+                    text, device_id=device_id, source=source, use_ai=use_ai
+                )
                 self._send_json(code, res)
                 return
 
             if path == "/api/mqtt/config":
                 snap = runtime.configure_mqtt(body)
                 self._send_json(200, {"ok": True, "mqtt": snap})
+                return
+
+            if path == "/api/ai/config":
+                snap = runtime.configure_ai(body)
+                self._send_json(200, {"ok": True, "ai": snap})
+                return
+
+            if path == "/api/ai/vision":
+                prompt = body.get("prompt", "")
+                size = body.get("size", "VGA")
+                prefer_live = bool(body.get("prefer_live_grab", True))
+                code, res = runtime.run_ai_vision(prompt=prompt, size=size, prefer_live_grab=prefer_live)
+                self._send_json(code, res)
                 return
 
             self._send_json(404, {"ok": False, "reason": "not_found"})
@@ -912,6 +1076,7 @@ def create_gateway_server(
     device_id="xiao-pomodoro",
     poll_interval_s=5.0,
     client=None,
+    ai_opener=None,
     quiet=False,
 ):
     db = GatewayDB(db_path)
@@ -921,6 +1086,8 @@ def create_gateway_server(
         default_device_id=device_id,
         default_host=device_host,
         poll_interval_s=poll_interval_s,
+        listen_port=port,
+        ai_opener=ai_opener,
     )
     server = ThreadingHTTPServer((host, port), make_handler(runtime, quiet=quiet))
     runtime.listen_port = int(server.server_address[1])
