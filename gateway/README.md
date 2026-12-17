@@ -80,6 +80,15 @@ WEBHOOK TEST
 | `GET` | `/api/mqtt/status` | Live MQTT 3.1.1 bridge connection & packet stats (password masked) |
 | `POST` | `/api/mqtt/config` | Persist & apply MQTT broker config (`host`, `port`, `username`, `password`, `prefix`, `ha_discovery`) |
 | `POST` | `/api/mqtt/discovery` | Re-publish all 14 Home Assistant MQTT Auto-Discovery entities |
+| `GET` / `POST` | `/api/ai/config` / `/api/ai/status` | Configure & inspect Gemini / OpenAI / Ollama AI brain (keys kept strictly local) |
+| `POST` | `/api/ai/models` / `/api/ai/test` | Discover live Gemini/LLM model IDs and test API connectivity |
+| `POST` | `/api/ai/vision` | Capture XIAO OV2640 JPEG and analyze with Gemini Vision |
+| `POST` | `/api/ai/voice` / `/api/ai/live-session` | Direct browser audio understanding & loopback-only Gemini Live duplex session setup |
+| `GET` | `/api/audio/record?sec=4` | Proxy bounded 1–5 s 16 kHz WAV capture from XIAO onboard PDM microphone |
+| `POST` | `/api/ai/xiao-voice` | Pull WAV from XIAO PDM mic → Gemini 3.5 → execute allowlisted commands |
+| `POST` | `/api/ai/xiao-upload` | Ingest raw `audio/wav` pushed directly by XIAO after tapping `● AI MIC` on the Round Display |
+| `POST` | `/api/xiao/ai-config` / `/api/xiao/ai-trigger` | Configure XIAO NVS dual-mode (`gateway` / `direct`) or trigger on-device AI voice |
+| `GET` | `/api/export/events.csv` / `summary.csv` / `report.json` | 30-day UTF-8 BOM CSV & JSON focus/event exports |
 
 ## MQTT & Home Assistant Auto-Discovery (v2.2)
 

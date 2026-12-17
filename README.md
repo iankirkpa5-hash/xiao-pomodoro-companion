@@ -2,19 +2,20 @@
 
 A physical Pomodoro desk companion built with a **Seeed Studio XIAO ESP32S3 Sense** and the **Seeed Round Display for XIAO**.
 
-The project prioritizes an offline-first, rock-solid embedded workflow: PlatformIO, Arduino framework, 240×240 round LCD rendering, touch input, NVS persistent settings, passive PDM microphone sensing, on-demand OV2640 camera capture/viewfinder, and a non-blocking Wi-Fi enhancement layer (status/antenna scanner, NTP clock, outbound event webhooks, and an allowlisted LAN Web Dashboard).
+The project prioritizes an offline-first, rock-solid embedded workflow: PlatformIO, Arduino framework, 240×240 round LCD rendering, touch input, NVS persistent settings, passive PDM microphone sensing & wireless WAV capture, on-demand OV2640 camera capture/viewfinder, non-blocking Wi-Fi + BLE 5.0 coexistence, a zero-dependency local Python Gateway & Bento Control Room, MQTT/Home Assistant Auto-Discovery, and a **Google Gemini 3.5 multimodal AI & on-device touch voice (`● AI MIC`)** layer.
 
 ## Current Status
 
-`main` builds on the verified **v1.6** offline Pomodoro + microphone baseline and now integrates both the **on-demand camera** subsystem and the **Wi-Fi v2.0 / v2.1 / v2.3** enhancement layer while keeping offline Pomodoro operation fully independent of network or camera availability:
+`main` builds on the verified **v1.6** offline Pomodoro + microphone baseline and integrates the full **v2.x–v4.8** hardware, gateway, MQTT, and multimodal Gemini AI voice stack while keeping offline Pomodoro operation 100% independent of network, camera, or cloud availability:
 
 * **Offline Pomodoro & Audio Core**: Focus / Break timer, break-acknowledgment hold, round progress ring, touch controls, Settings menu, NVS persistence, passive PDM microphone indicator (`Quiet / Normal / Loud`), timestamped serial telemetry, and bounded 5-second raw PCM/WAV capture ([pcm-recording.md](docs/pcm-recording.md), [2026-10-20](docs/experiments/2026-10-20-pcm-wav.md), [2026-10-22 FFT](docs/experiments/2026-10-22-wav-fft.md), [2026-10-23 low-cut](docs/experiments/2026-10-23-lowcut-comparison.md)).
-* **On-Demand OV2640 Camera (USB, Round Display & Wi-Fi Live/Snapshot)**: Off by default at boot with immediate `esp_camera_deinit()` on still capture, freeze, exit, and timeout. Supports USB serial JPEG capture (`QVGA / VGA / SVGA / UXGA`), browser Web Serial viewer (`tools/camera-monitor/`), Round Display 240×240 live viewfinder (`Settings -> Camera`, 40 MHz LCD SPI, `ECO` / `FAST` FPS modes), and thermal-safe **Wi-Fi LAN snapshot (`GET /api/camera/snapshot`) + bounded 60 s Port-81 live MJPEG streaming (`http://<IP>:81/stream`)** integrated into both dashboards. See [camera-capture.md](docs/camera-capture.md), [2026-11-21 / 2026-12-10 record](docs/experiments/2026-11-21-camera-capture.md), and [2026-12-16 Wi-Fi camera record](docs/experiments/2026-12-16-wifi-camera-snapshot.md).
-* **Wi-Fi v2.0 Status, Antenna Scan & NTP**: Non-blocking STA association with bounded exponential backoff (`2s`–`30s`), top-of-screen 4-bar signal indicator, dedicated Round Display Wi-Fi status page (`Settings -> Wi-Fi`) with live RSSI dBm, IP/Gateway, non-blocking `CST-8` NTP sync, async 2.4 GHz AP scan (via zero-initialized `esp_wifi_scan_start`), and on-demand DNS/TCP reachability check. See [2026-12-11 Wi-Fi v2.0 record](docs/experiments/2026-12-11-wifi-v2-status.md).
-* **Wi-Fi v2.1 Outbound Event Webhook**: Non-blocking FreeRTOS Core-0 background worker (`0 ms` main-loop enqueue) posting Pomodoro lifecycle events (`FOCUS_STARTED`, `FOCUS_PAUSED`, `FOCUS_COMPLETED`, `BREAK_STARTED`, `BREAK_PAUSED`, `BREAK_COMPLETED`, `DONE_CHANGED`, `STATS_CLEARED`) over HTTP/HTTPS with NVS URL storage, token masking, and a local Python receiver (`tools/webhook_receiver.py`). See [2026-12-11 Wi-Fi v2.1 record](docs/experiments/2026-12-11-wifi-v2.1-webhook.md).
-* **Wi-Fi v2.3 Unified LAN Dashboard & Limited Remote Control**: Built-in `WebServer` (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) serving an All-in-One mobile-friendly dark dashboard combining Pomodoro control, Wireless Camera (Live MJPEG + Photo/Save), and Wi-Fi & Antenna management (2.4 GHz scan, NVS credential switch, Internet check). Enforces a strict 11-command allowlist with local state-machine authority (`HTTP 409 device_busy`) and a 5-second circular `SHOW_MESSAGE` overlay. See [2026-12-11 Wi-Fi v2.3 record](docs/experiments/2026-12-11-wifi-v2.3-remote-control.md).
-* **BLE 5.0 Companion, Wi-Fi Provisioning & Coexistence**: Shares the 2.4 GHz U.FL antenna for zero-hotspot Bluetooth control (`XIAO-Pomodoro` GATT service with 1 Hz status notify, shared 11-command allowlist, and result notify), zero-reflash **BLE Wi-Fi provisioning** (2.4 GHz AP scan + NVS SSID/password persistence), an on-demand 3-second BLE scanner, a Round Display `Settings -> BLE` page, and a Web Bluetooth desktop/Android monitor (`tools/ble-monitor/`). See [2026-12-16 BLE 5.0 record](docs/experiments/2026-12-16-ble-5.0-companion.md) and [BLE Wi-Fi provisioning record](docs/experiments/2026-12-16-ble-wifi-provisioning.md).
-* **v3.0 Local Python Gateway, All-in-One Bento Control Room & Coding Companion**: Zero-dependency Python (`stdlib` + `sqlite3` WAL) local gateway (`gateway/server.py`) serving a unified desktop Control Room (`http://127.0.0.1:8800/`) that combines Pomodoro remote controls, proxy-free OV2640 Live MJPEG / UXGA photo capture, dual-channel LAN + Web Bluetooth Wi-Fi provisioning, Coding Companion status (`Thinking / Working / Done / Error / Idle`) pushed to the Round Display, 7-day SQLite focus history, and a CLI command wrapper (`gateway/companion_hook.py`). See [gateway/README.md](gateway/README.md) and [2026-12-16 v3.0 Gateway record](docs/experiments/2026-12-16-v3-local-gateway.md).
+* **On-Demand OV2640 Camera (USB, Round Display & Wi-Fi Live/Snapshot)**: Off by default at boot with immediate `esp_camera_deinit()` on still capture, freeze, exit, and timeout. Supports USB serial JPEG capture (`QVGA / VGA / SVGA / UXGA`), browser Web Serial viewer (`tools/camera-monitor/`), Round Display 240×240 live viewfinder (`Settings -> Camera`, 40 MHz LCD SPI, `ECO` / `FAST` FPS modes), and thermal-safe **Wi-Fi LAN snapshot (`GET /api/camera/snapshot`) + bounded 60 s Port-81 live MJPEG streaming (`http://<IP>:81/stream`)** + Gateway 0 ms live-grab shutter. See [camera-capture.md](docs/camera-capture.md), [2026-11-21 / 2026-12-10 record](docs/experiments/2026-11-21-camera-capture.md), and [2026-12-16 Wi-Fi camera record](docs/experiments/2026-12-16-wifi-camera-snapshot.md).
+* **Wi-Fi v2.0 / v2.1 / v2.3 & BLE 5.0 Coexistence**: Non-blocking STA association (`2s`–`30s` backoff), 4-bar signal indicator, `Settings -> Wi-Fi` & `Settings -> BLE` screens, NTP CST clock, 2.4 GHz AP scan, outbound event webhooks (`POST /api/webhook/set|clear|test`), built-in mobile LAN Dashboard (`http://<IP>/` + `http://xiao-pomodoro.local/`), and zero-hotspot BLE 5.0 GATT control + BLE Wi-Fi provisioning (`tools/ble-monitor/`). See [Wi-Fi v2.0](docs/experiments/2026-12-11-wifi-v2-status.md), [v2.1](docs/experiments/2026-12-11-wifi-v2.1-webhook.md), [v2.3](docs/experiments/2026-12-11-wifi-v2.3-remote-control.md), [BLE 5.0](docs/experiments/2026-12-16-ble-5.0-companion.md), and [BLE Wi-Fi Provisioning](docs/experiments/2026-12-16-ble-wifi-provisioning.md).
+* **v3.0–v3.2 Local Python Gateway, Bento Control Room & Direct mDNS**: Zero-dependency Python (`stdlib` + `sqlite3` WAL) local hub (`gateway/server.py`) serving an All-in-One Bento Control Room (`http://127.0.0.1:8800/`) with proxy-free LAN forwarding, RFC 6762 direct multicast mDNS discovery (`xiao-pomodoro.local` in `<1s` even behind system proxies), dual-channel LAN/BLE Wi-Fi provisioning, and 7-day focus analytics. See [gateway/README.md](gateway/README.md), [v3.0 record](docs/experiments/2026-12-16-v3-local-gateway.md), and [v4.0–v4.2 / v3.2 record](docs/experiments/2026-12-16-v4-voice-nl-mdns.md).
+* **v2.2 Zero-Dependency MQTT 3.1.1 & Home Assistant Auto-Discovery**: Pure-Python MQTT client (`gateway/mqtt_bridge.py`) publishing 14 Home Assistant MQTT Auto-Discovery entities (sensors, buttons, selects, companion state) with LWT availability and bidirectional allowlisted control, plus a local test broker & HA Simulator (`tools/mqtt_test_broker.py`). See [v2.2 MQTT record](docs/experiments/2026-12-17-v2.2-mqtt-home-assistant.md).
+* **v4.3 Colored Round Display Coding Companion & v4.5 Desktop Daily-Driver Kit**: Full-circle animated Round Display companion screens (`Thinking` blue, `Working` amber, `Done` green, `Error` coral red) with mini Pomodoro countdown strip, one-click bidirectional Webhook sync, 30-day UTF-8 BOM CSV / JSON focus exports, offline-safe Claude Code / Agent hooks (`gateway/agent_hooks.py`, `tools/hooks/claude-hooks.example.json`), and 1-click Windows launcher (`start-xiao-control-room.bat`). See [v4.3 record](docs/experiments/2026-12-16-v4.3-companion-display-webhook.md) and [v4.5 record](docs/experiments/2026-12-17-v4.5-desktop-kit.md).
+* **v4.4 / v4.6 Google Gemini AI Brain, Multimodal Vision & Dual Real-Time Voice**: Supports Google AI Studio keys (`AQ.` & `AIza` on `generativelanguage.googleapis.com`), live model discovery (`gemini-3.5-flash-lite` free tier with automatic 503 sibling fallback), OpenAI/Ollama local LLMs, 8-turn conversation memory, one-click **OV2640 AI Vision** (`POST /api/ai/vision`), hands-free **VAD continuous real-time voice**, and **Gemini Live** full-duplex WebSocket audio + Function Calling (`POST /api/ai/live-session`), with strict allowlist enforcement and automatic offline rule fallback (`gateway/nl_adapter.py`). See [v4.4 Gemini AI record](docs/experiments/2026-12-17-v4.4-gemini-ai-vision.md) and [v4.6 Real-Time Voice record](docs/experiments/2026-12-17-v4.6-realtime-voice.md).
+* **v4.7 / v4.8 XIAO Onboard PDM Mic Wireless Voice & On-Device Round Display `● AI MIC` Touch**: Bounded 1–5 s 16 kHz WAV capture (`GET /api/audio/record`) with in-place DC removal, ~80 Hz high-pass filter, and bounded 16× auto-gain in PSRAM, plus a touchable **`● AI MIC`** pill button right on the XIAO Round Display (`src/ai_voice_client.h/.cpp`). Tapping **`● AI MIC`** on XIAO animates **Blue `Listening 4s...` → Amber `AI Thinking...` → Local Command Execution + Green ASCII Reply** without touching the PC browser, supporting both **Gateway Auto Mode** (auto-derived from NVS webhook for proxy/FlClash environments) and **Direct Cloud HTTPS Mode** (100% PC-free via `WiFiClientSecure` + NVS credentials). See [v4.7 XIAO Mic record](docs/experiments/2026-12-17-v4.7-xiao-mic-voice.md) and [v4.8 On-Device Touch AI record](docs/experiments/2026-12-17-v4.8-xiao-touch-ai-voice.md).
 
 The [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) connects this project with circuits, mathematics, sound data, embedded systems, FPGA, and AI. The [Engineering Roadmap](docs/roadmap.md) tracks completed layers and future product candidates.
 
@@ -108,13 +109,11 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 ## Features
 
 * **Pomodoro Core**: Focus / Break sessions, automatic switching, break-hold until acknowledged, round progress ring, idle screen, completed Focus counter (`Done`), wellness prompts, NVS-persisted settings (`25 / 45 / 50 min`, `30 / 60 / 100%` brightness)
-* **Audio**: Passive PDM microphone indicator (`Quiet / Normal / Loud`), continuous serial telemetry, Web Serial curve monitor, and bounded 5-second raw PCM/WAV recording + offline FFT/low-cut preview tools
-* **Camera**: On-demand OV2640 `QVGA / VGA / SVGA / UXGA` JPEG capture over USB serial and Wi-Fi (`GET /api/camera/snapshot`, 1.5 s cooldown), thermal-safe bounded 60 s Port-81 Wi-Fi live MJPEG stream (`http://<IP>:81/stream`, 72 °C cutoff), Web Serial camera monitor, and Round Display 240×240 live viewfinder (`ECO` / `FAST` FPS toggle, touch freeze, auto-timeout)
-* **Wi-Fi & Antenna (`v2.0`)**: Non-blocking STA connection & backoff reconnect, top-of-screen signal bars, dedicated Round Display Wi-Fi status page (IP, Gateway, RSSI dBm, channel, NTP CST clock, touch 2.4 GHz AP scan, DNS+TCP netcheck)
-* **Outbound Webhooks (`v2.1`)**: Non-blocking FreeRTOS background worker sending structured JSON Pomodoro events over HTTP/HTTPS with NVS URL override, token masking, and a local Python receiver
-* **Unified LAN Dashboard & Remote Control (`v2.3`)**: Built-in All-in-One mobile Web UI (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`) combining Pomodoro control, Wireless Camera (Live/Photo/Save), and Wi-Fi & Antenna setup (`POST /api/wifi/scan|connect|clear|netcheck`), strict 11-command allowlist, local state-machine guardrails, and 5-second Round Display `SHOW_MESSAGE` overlay
-* **BLE 5.0 Companion & Wi-Fi Provisioning (`XIAO-Pomodoro`)**: Zero-hotspot GATT peripheral (`Status` 1 Hz notify, shared 11-command `Command` write, `Result` notify, `Wi-Fi Provisioning` 2.4 GHz scan + NVS SSID/password write), 3-second BLE scanner, Round Display `Settings -> BLE` status page, and Web Bluetooth monitor (`tools/ble-monitor/`) coexisting with Wi-Fi on the same 2.4 GHz antenna
-* **v3.0 Local Gateway & Coding Companion (`gateway/`)**: Multi-threaded local Python gateway with SQLite WAL persistence (7-day focus stats, inbound webhooks, command audit logs), proxy-free LAN camera/Wi-Fi forwarding, All-in-One Bento Web Control Room (`http://127.0.0.1:8800/`), and `companion_hook.py` CLI to push AI/build states (`Thinking / Working / Done / Error`) to the Round Display
+* **Audio**: Passive PDM microphone indicator (`Quiet / Normal / Loud`), continuous serial telemetry, Web Serial curve monitor, bounded 5-second raw PCM/WAV USB recording, and Wi-Fi HTTP WAV recording (`GET /api/audio/record`, 1–5 s, DC-centered + ~80 Hz high-pass + bounded 16× auto-gain)
+* **Camera**: On-demand OV2640 `QVGA / VGA / SVGA / UXGA` JPEG capture over USB serial and Wi-Fi (`GET /api/camera/snapshot`, 1.5 s cooldown), thermal-safe bounded 60 s Port-81 Wi-Fi live MJPEG stream (`http://<IP>:81/stream`, 72 °C cutoff), 0 ms Gateway live-grab shutter, Web Serial camera monitor, and Round Display 240×240 live viewfinder (`ECO` / `FAST` FPS toggle, touch freeze, auto-timeout)
+* **Wi-Fi, BLE & MQTT (`v2.0`–`v2.3`)**: Non-blocking STA reconnect, Round Display `Wi-Fi` & `BLE` pages, BLE 5.0 GATT peripheral & zero-reflash Wi-Fi provisioning, built-in LAN Web UI (`http://<IP>/`) + mDNS (`http://xiao-pomodoro.local/`), bidirectional outbound Webhooks, and zero-dependency MQTT 3.1.1 with 14 Home Assistant Auto-Discovery entities
+* **Desktop Gateway, Coding Companion & Hooks (`v3.0`–`v4.5`)**: Multi-threaded local Python hub with SQLite WAL persistence, All-in-One Bento Control Room (`http://127.0.0.1:8800/`), direct multicast mDNS discovery, colored animated Round Display Companion screens (`Thinking / Working / Done / Error`), 30-day CSV/JSON exports, `companion_hook.py` & `agent_hooks.py` (Claude Code/Agent hooks), and 1-click Windows launcher (`start-xiao-control-room.bat`)
+* **Gemini AI Brain, Vision & On-Device Touch Voice (`v4.4`–`v4.8`)**: Google Gemini API (`AQ.`/`AIza`) & Ollama/OpenAI-compatible support, OV2640 AI Vision, 8-turn memory, VAD continuous real-time voice, Gemini Live WebSocket duplex audio, PC-to-XIAO mic recording, and **1-tap Round Display `● AI MIC` touch voice** (supporting both Gateway Auto Mode and 100% PC-free Direct Cloud HTTPS Mode) with strict allowlist enforcement and offline rule fallback
 
 ## Gallery
 
@@ -132,12 +131,13 @@ Keep the Sense expansion board solder jumpers (`J1` / `J2` microphone, `J3` micr
 
 ## Interaction
 
-### Normal Pomodoro Screen
+### Normal Pomodoro & Idle Screen
 
-| Action     | Result                       |
-| ---------- | ---------------------------- |
-| Short tap  | Start / pause / resume timer (or wake from idle / dismiss message) |
-| Long press | Enter Settings               |
+| Action                     | Result                                                                 |
+| -------------------------- | ---------------------------------------------------------------------- |
+| Short tap (center)         | Start / pause / resume timer (or wake from idle / dismiss message)     |
+| Short tap bottom `● AI MIC`| Record 4 s on XIAO PDM mic → AI command & green summary on Round Display |
+| Long press                 | Enter Settings                                                         |
 
 ### Settings Screen
 
@@ -205,11 +205,12 @@ Wi-Fi is strictly optional: without local credentials, the device runs completel
    node tools/ble-monitor/serve.cjs
    ```
    Open `http://127.0.0.1:8767` in Chrome or Edge, click **Connect XIAO (BLE)**, and select `XIAO-Pomodoro`.
-6. **v3.0 Local Gateway & All-in-One Control Room (Recommended Desktop Hub)**:
+6. **Local Gateway, Bento Control Room & Gemini AI Hub (Recommended Desktop Hub)**:
+   Double-click `start-xiao-control-room.bat` on Windows (or launch manually):
    ```powershell
    & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" gateway/server.py --device-host 192.168.1.6 --port 8800
    ```
-   Open `http://127.0.0.1:8800/` for the unified Bento Control Room (Pomodoro + Camera Live/Photo + LAN/BLE Wi-Fi Provisioning + Coding Companion + 7-day SQLite analytics). Push build/AI status from any terminal via:
+   Open `http://127.0.0.1:8800/` for the unified Bento Control Room (Pomodoro + Camera Live/Photo/AI Vision + LAN/BLE Wi-Fi Provisioning + MQTT/Home Assistant + Gemini AI Chat & Real-Time Voice + 30-day CSV/JSON exports). Once Webhook is synced once, tapping **`● AI MIC`** directly on the XIAO Round Display works even with the browser closed. Push build/AI status from any terminal or Claude Code hook via:
    ```powershell
    python gateway/companion_hook.py status thinking "Reviewing API"
    python gateway/companion_hook.py run --label "UnitTests" -- python -m unittest discover -s tools/tests
@@ -239,7 +240,7 @@ From the project root (`platformio.ini` defaults to `COM11` on Windows):
 # Serial monitor
 & "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" device monitor
 
-# Host Python regression tests (69 tests)
+# Host Python regression tests (84 tests)
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m unittest discover -s tools/tests -p "test_*.py"
 ```
 
@@ -247,19 +248,20 @@ From the project root (`platformio.ini` defaults to `COM11` on Windows):
 
 ```text
 src/
-+-- main.cpp                     # setup, loop, and local state machine
++-- main.cpp                     # setup, loop, local state machine & on-device AI voice flow
 +-- app_state.h/.cpp             # Pomodoro state
 +-- pomodoro_timer.h/.cpp        # countdown timer logic
 +-- input.h/.cpp                 # IRQ-gated touch events
-+-- ui.h/.cpp                    # Round Display rendering (Home, Settings, Camera, Wi-Fi, Message)
++-- ui.h/.cpp                    # Round Display rendering (Home + AI MIC pill, Settings, Companion, Camera, Wi-Fi, BLE)
 +-- config.h/.cpp                # NVS-backed Pomodoro settings
 +-- microphone.h/.cpp            # PDM microphone sound level indicator
-+-- pcm_capture.h/.cpp           # bounded 5 s raw PCM recording / USB transfer
++-- pcm_capture.h/.cpp           # bounded 5 s raw PCM USB transfer & Wi-Fi WAV recording (HPF + auto-gain)
++-- ai_voice_client.h/.cpp       # non-blocking FreeRTOS dual-mode AI voice client (Gateway auto / Direct HTTPS)
 +-- camera_capture.h/.cpp        # on-demand OV2640 JPEG capture and Round Display viewfinder
 +-- wifi_status.h/.cpp           # non-blocking Wi-Fi STA, NTP sync, 2.4 GHz scan, netcheck
 +-- webhook_client.h/.cpp        # non-blocking FreeRTOS outbound event webhook (HTTP/HTTPS)
-+-- remote_control.h/.cpp        # allowlisted LAN HTTP API, mDNS, and PROGMEM Web Dashboard
-+-- ble_service.h/.cpp           # BLE 5.0 GATT peripheral, 3 s scanner, and Wi-Fi RF coexistence
++-- remote_control.h/.cpp        # allowlisted LAN HTTP API, mDNS, Port-81 MJPEG stream & PROGMEM Web UI
++-- ble_service.h/.cpp           # BLE 5.0 GATT peripheral, 3 s scanner, BLE Wi-Fi provisioning & RF coexistence
 +-- serial_commands.h/.cpp       # shared USB serial command router (PCM/CAM/WIFI/WEBHOOK/REMOTE/BLE)
 +-- wifi_credentials.example.h   # local Wi-Fi/webhook template (real header is git-ignored)
 +-- prompts.h/.cpp               # break wellness prompts
@@ -268,22 +270,31 @@ src/
 +-- driver.h                     # display driver reference/config
 
 gateway/
-+-- server.py                    # v3.0 local HTTP gateway, poller, webhook receiver & LAN proxy
-+-- db.py                        # SQLite WAL persistence (devices, events, commands, 7-day focus stats)
-+-- device_client.py             # proxy-free LAN client, 11-command allowlist & companion formatter
++-- server.py                    # local HTTP gateway, poller, webhook receiver, mDNS, camera/audio/AI endpoints
++-- ai_brain.py                  # Google Gemini API (AQ./AIza + Vision + Live) & OpenAI/Ollama allowlisted brain
++-- nl_adapter.py                # zero-dependency offline Chinese/English rule parser fallback
++-- mqtt_bridge.py               # pure-Python MQTT 3.1.1 client & 14 Home Assistant Auto-Discovery entities
++-- db.py                        # SQLite WAL persistence (devices, events, commands, 30-day CSV/JSON exports)
++-- device_client.py             # proxy-free LAN client, allowlist validator & companion payload formatter
 +-- companion_hook.py            # CLI & shell command wrapper pushing Working/Done/Error to XIAO
-+-- static/index.html            # All-in-One Bento Control Room (Pomodoro, Camera, Wi-Fi/BLE, SQLite)
++-- agent_hooks.py               # offline-safe Claude Code / AI coding agent stdin hook adapter
++-- static/index.html            # All-in-One Bento Control Room (Pomodoro, Camera/Vision, Wi-Fi/BLE, MQTT, Gemini)
 +-- README.md                    # gateway architecture, REST API & hook usage guide
+
+scripts/
++-- xiao_launcher.ps1            # Windows desktop daily-driver launcher (called by start-xiao-control-room.bat)
 
 tools/
 +-- wifi_diag.py                 # USB serial CLI for Wi-Fi, BLE, scan, NTP, netcheck, webhook, remote
 +-- ble-monitor/                 # Web Bluetooth zero-hotspot dashboard & BLE Wi-Fi provisioning
++-- mqtt_test_broker.py          # local zero-dep MQTT 3.1.1 test broker + Home Assistant Simulator UI
++-- hooks/                       # Claude Code hook configuration examples
 +-- webhook_receiver.py          # local HTTP webhook receiver with JSONL logging
 +-- camera-monitor/              # Web Serial camera viewer & motion auto-capture
 +-- microphone-monitor/          # Web Serial microphone curve monitor & CSV export
 +-- capture_camera.py            # CLI verified JPEG capture
 +-- record_pcm.py                # CLI verified 5 s PCM/WAV recorder
-+-- tests/                       # Python regression test suite
++-- tests/                       # Python regression test suite (84 tests)
 ```
 
 ## Version Milestones
@@ -316,9 +327,7 @@ Historical notes:
 
 ## Next Steps
 
-* Use [Release Checklist](docs/release-checklist.md) before cutting the next release tag (e.g., `v3.0`)
-* `v2.2`: Optional MQTT state/event publishing for Home Assistant / multi-device integration
-* `v4.0 / v4.1`: Natural-language AI Command Adapter & Browser Voice Control / TTS feedback via the v3.0 Gateway
-* `v4.3+`: Dedicated Round Display Coding Companion UI screen & live agent hooks (Claude Code / Codex / shell)
-* Hardware candidates: `v1.8-hardware-feedback` (buzzer/vibration), LiPo battery management, and 3D-printed desk stand/enclosure
+* Cut a clean release tag (e.g., `v4.8`) following [Release Checklist](docs/release-checklist.md)
+* Hardware feedback & standalone audio: external I2S amplifier/speaker (e.g., MAX98357A) so XIAO can speak Gemini TTS replies physically on the desk, buzzer/vibration motor (`v1.8-hardware-feedback`), LiPo battery management, and a 3D-printed desk stand/enclosure
+* Standalone domestic/router-direct AI presets (e.g., Qwen-Audio / Doubao / local Ollama voice pipeline) using the built-in `direct` HTTPS mode
 * Use the [Flexible Learning Map](docs/esp32-flexible-learning-roadmap.md) for parallel audio DSP, TinyML, circuits, and FPGA experiments
