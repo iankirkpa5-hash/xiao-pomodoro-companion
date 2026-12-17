@@ -921,9 +921,12 @@ function renderAiStatus(a){
   $('aiTopPill').textContent = (a.enabled && a.ready) ? (a.provider === 'gemini' ? 'AI: Gemini' : 'AI: LLM') : 'AI: 離線規則';
   $('aiTopPill').className = 'pill ' + cls;
 
+  const typeLabel = a.key_type === 'aistudio_aiza'
+    ? 'AI Studio 免費層級 (AIza)'
+    : (a.key_type === 'vertex_aq' ? 'Vertex AI (AQ. · 需開帳單)' : '自訂金鑰');
   $('aiKeyNote').textContent = a.has_api_key
-    ? `金鑰狀態：已設定（來源：${a.key_source === 'env' ? '環境變數' : '本機 SQLite'} · 留空保留）`
-    : '金鑰僅保存於本機，絕不寫進 XIAO 或 Git';
+    ? `金鑰：${typeLabel}（來源：${a.key_source === 'env' ? '環境變數' : '本機 SQLite'} · 留空保留）`
+    : '請貼上 Google AI Studio 的 AIza... 金鑰（僅存本機 SQLite）';
 
   if (a.enabled && a.ready){
     $('aiStatsLine').textContent = `引擎：${a.provider} / ${a.model} · 對話 ${a.requests} 次 · 視覺看圖 ${a.vision_requests} 次${a.last_error ? ' · 上次錯誤: ' + a.last_error : ''}`;

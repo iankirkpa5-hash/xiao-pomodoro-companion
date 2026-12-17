@@ -214,6 +214,7 @@ class AIBrain:
         merged["base_url"] = str(merged.get("base_url") or "").strip().rstrip("/")
         merged["api_key"] = str(merged.get("api_key") or "").strip()
         self._config = merged
+        self._stats["last_error"] = ""
 
     def is_ready(self):
         if not self._config["enabled"]:
@@ -228,6 +229,14 @@ class AIBrain:
 
     def status_snapshot(self):
         key, source = resolve_effective_api_key(self._config)
+        key_type = "none"
+        if key:
+            if key.startswith("AQ."):
+                key_type = "vertex_aq"
+            elif key.startswith("AIza"):
+                key_type = "aistudio_aiza"
+            else:
+                key_type = "custom"
         return {
             "enabled": self._config["enabled"],
             "ready": self.is_ready(),
@@ -236,6 +245,7 @@ class AIBrain:
             "base_url": self._config["base_url"] or (DEFAULT_OPENAI_BASE if self._config["provider"] == "openai_compat" else ""),
             "has_api_key": bool(key),
             "key_source": source,
+            "key_type": key_type,
             "requests": self._stats["requests"],
             "vision_requests": self._stats["vision_requests"],
             "last_engine": self._stats["last_engine"],
@@ -433,7 +443,13 @@ class AIBrain:
             if not api_key:
                 return False, [], "請先填入 Gemini API Key（AIza...）再讀取可用模型"
             if api_key.startswith("AQ."):
-                return True, ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"], ""
+                return True, [
+                    "gemini-3.5-flash-lite-preview",
+                    "gemini-3.1-flash-lite-preview",
+                    "gemini-3-flash-preview",
+                    "gemini-2.5-flash-lite",
+                    "gemini-2.5-flash",
+                ], ""
             base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
             url = f"{base}/models"
             req = Request(url, headers={"x-goog-api-key": api_key}, method="GET")
