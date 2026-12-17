@@ -428,13 +428,16 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <option value="openai_compat">本地 Ollama / OpenAI 相容</option>
           <option value="offline">僅使用離線規則</option>
         </select>
-        <input id="aiModel" type="text" list="aiModelList" value="gemini-2.5-flash-lite" placeholder="模型名稱（例 gemini-2.5-flash-lite）">
-        <datalist id="aiModelList">
-          <option value="gemini-2.5-flash-lite"></option>
-          <option value="gemini-2.5-flash"></option>
-          <option value="gemini-3.1-flash-lite-preview"></option>
-          <option value="gemini-3.5-flash-lite-preview"></option>
-        </datalist>
+        <select id="aiModel" onchange="onAiModelSelectChange()">
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（免費 20次/天）</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          <option value="gemini-3.1-flash-lite-preview">gemini-3.1-flash-lite-preview（免費 500次/天）</option>
+          <option value="gemini-3.5-flash-lite-preview">gemini-3.5-flash-lite-preview（免費 500次/天）</option>
+          <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+          <option value="gemma-4-31b-it">gemma-4-31b-it（免費 14.4K次/天）</option>
+          <option value="__custom__">＋ 手動輸入其他模型 ID...</option>
+        </select>
+        <input id="aiModelCustom" type="text" style="display:none;grid-column:1 / -1" placeholder="輸入完整模型 ID（例如 gemini-3.5-flash-lite 或 qwen2.5:7b）">
         <input id="aiKey" type="password" placeholder="貼上 Gemini API Key（只存本機 SQLite）">
         <input id="aiBaseUrl" type="text" placeholder="選填 Base URL（Ollama 填 http://127.0.0.1:11434/v1）">
       </div>
@@ -860,13 +863,40 @@ async function sendHaDiscovery(){
 }
 
 /* GEMINI / LLM AI BRAIN & VISION (v4.4) */
+function onAiModelSelectChange(){
+  const isCustom = $('aiModel').value === '__custom__';
+  $('aiModelCustom').style.display = isCustom ? 'block' : 'none';
+  if (isCustom) $('aiModelCustom').focus();
+}
+
+function getSelectedAiModel(){
+  return $('aiModel').value === '__custom__' ? $('aiModelCustom').value.trim() : $('aiModel').value;
+}
+
+function setSelectedAiModel(modelName){
+  if (!modelName) return;
+  const sel = $('aiModel');
+  const exists = Array.from(sel.options).some(o => o.value === modelName);
+  if (exists){
+    sel.value = modelName;
+    $('aiModelCustom').style.display = 'none';
+  } else {
+    const opt = document.createElement('option');
+    opt.value = modelName;
+    opt.textContent = modelName;
+    sel.insertBefore(opt, sel.options[sel.options.length - 1]);
+    sel.value = modelName;
+    $('aiModelCustom').style.display = 'none';
+  }
+}
+
 function onAiProviderChange(){
   const p = $('aiProvider').value;
-  if (p === 'gemini' && (!$('aiModel').value || $('aiModel').value === 'qwen2.5:7b')){
-    $('aiModel').value = 'gemini-2.5-flash';
+  if (p === 'gemini'){
     $('aiBaseUrl').value = '';
+    if (getSelectedAiModel() === 'qwen2.5:7b') setSelectedAiModel('gemini-2.5-flash-lite');
   } else if (p === 'openai_compat'){
-    if (!$('aiModel').value || $('aiModel').value.startsWith('gemini')) $('aiModel').value = 'qwen2.5:7b';
+    setSelectedAiModel('qwen2.5:7b');
     if (!$('aiBaseUrl').value) $('aiBaseUrl').value = 'http://127.0.0.1:11434/v1';
   }
 }
@@ -874,7 +904,7 @@ function onAiProviderChange(){
 function renderAiStatus(a){
   if (!aiFormHydrated){
     $('aiProvider').value = a.provider || 'gemini';
-    if (a.model) $('aiModel').value = a.model;
+    if (a.model) setSelectedAiModel(a.model);
     if (a.base_url) $('aiBaseUrl').value = a.base_url;
     aiFormHydrated = true;
   }
@@ -904,7 +934,7 @@ function renderAiStatus(a){
 
 async function saveAiConfig(enable){
   const provider = $('aiProvider').value;
-  const model = $('aiModel').value.trim();
+  const model = getSelectedAiModel();
   const api_key = $('aiKey').value.trim();
   const base_url = $('aiBaseUrl').value.trim();
   setToast(enable ? '正在儲存並啟用 AI 設定...' : '正在切回離線規則模式...');
@@ -945,17 +975,34 @@ async function testAiConn(){
 }
 
 async function fetchAiModels(){
-  setToast('正在讀取你帳號可用的 Gemini 模型清單...');
+  setToast('正在向 Google 讀取你帳號所有可用的真實模型 ID...');
+  const payload = {
+    provider: $('aiProvider').value,
+    base_url: $('aiBaseUrl').value.trim(),
+  };
+  const typedKey = $('aiKey').value.trim();
+  if (typedKey) payload.api_key = typedKey;
   try{
-    const r = await fetch('/api/ai/models', { cache:'no-store' });
+    const r = await fetch('/api/ai/models', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
     const d = await r.json();
     if (d.ok && d.models && d.models.length){
-      $('aiModelList').innerHTML = d.models.map(m => `<option value="${m}"></option>`).join('');
-      const pref = d.models.find(m => m.includes('flash-lite')) || d.models.find(m => m.includes('flash')) || d.models[0];
-      $('aiModel').value = pref;
-      setToast(`已載入 ${d.models.length} 個可用模型，推薦填入 ${pref}（點輸入框可切換）`);
+      const sel = $('aiModel');
+      sel.innerHTML = d.models.map(m => `<option value="${m}">${m}</option>`).join('') +
+        '<option value="__custom__">＋ 手動輸入其他模型 ID...</option>';
+      const pref = d.models.find(m => m.includes('3.5-flash-lite'))
+        || d.models.find(m => m.includes('3.1-flash-lite'))
+        || d.models.find(m => m.includes('2.5-flash-lite'))
+        || d.models.find(m => m.includes('flash'))
+        || d.models[0];
+      setSelectedAiModel(pref);
+      if (typedKey) $('aiKey').value = '';
+      setToast(`已從 Google 載入 ${d.models.length} 個可用模型，已選中 ${pref}（可點下拉自由切換）`);
     } else {
-      setToast('讀取模型失敗：' + (d.reason || '請先儲存 AIza... 金鑰'));
+      setToast('讀取模型失敗：' + (d.reason || '請先貼入 AIza... 金鑰'));
     }
   }catch(_){
     setToast('無法讀取模型清單');

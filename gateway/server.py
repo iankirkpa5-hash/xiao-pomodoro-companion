@@ -1060,6 +1060,14 @@ def make_handler(runtime, quiet=False):
                 self._send_json(200, {"ok": True, "ai": snap})
                 return
 
+            if path == "/api/ai/models":
+                # Allow querying live models right after pasting a key, even before saving.
+                if body.get("api_key") or body.get("provider"):
+                    runtime.configure_ai({**body, "enabled": True})
+                ok_m, models, err_m = runtime.ai.list_models()
+                self._send_json(200 if ok_m else 400, {"ok": ok_m, "models": models, "reason": err_m})
+                return
+
             if path == "/api/ai/vision":
                 prompt = body.get("prompt", "")
                 size = body.get("size", "VGA")
