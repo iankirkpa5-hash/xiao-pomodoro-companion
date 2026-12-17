@@ -144,6 +144,14 @@ class GatewayRuntime:
             "message": "Ready",
             "updated_utc": utc_now_iso(),
         }
+        self._last_xiao_voice = {
+            "seq": 0,
+            "reply_zh": "",
+            "display": "",
+            "actions": "",
+            "peak": 0,
+            "utc": "",
+        }
         if default_host:
             self.db.upsert_device(default_device_id, default_host, online=False)
         self.mqtt = MqttBridge(on_inbound=self._handle_mqtt_inbound, device_id=default_device_id)
@@ -476,6 +484,104 @@ class GatewayRuntime:
             }
         )
         return vcode, vres
+
+    def get_last_xiao_voice(self):
+        with self._companion_lock:
+            return dict(self._last_xiao_voice)
+
+    def handle_xiao_uploaded_audio(self, wav_bytes, peak=0, raw_peak=0, duration_ms=0, device_id=None):
+        """Process raw audio/wav uploaded directly by XIAO after tapping [AI MIC] on its Round Display."""
+        if not self.ai.is_ready():
+            return 400, {
+                "ok": False,
+                "reason": "No Gemini Key",
+                "display": "Setup Gemini Key",
+                "reply_zh": "請先在電腦中控台啟用 Gemini API Key。",
+            }
+        if not wav_bytes or not wav_bytes.startswith(b"RIFF") or b"WAVE" not in wav_bytes[:16]:
+            return 400, {
+                "ok": False,
+                "reason": "Invalid WAV",
+                "display": "Invalid Audio",
+            }
+        target_id = device_id or self.default_device_id
+        ctx = self._build_ai_device_context(target_id)
+        ok_ai, plan, err_ai = self.ai.interpret_audio(
+            wav_bytes, mime_type="audio/wav", device_context=ctx
+        )
+        if not ok_ai or plan is None:
+            return 502, {
+                "ok": False,
+                "reason": str(err_ai or "AI Error")[:28],
+                "display": "AI Unavailable",
+                "reply_zh": f"語音辨識失敗：{err_ai}",
+            }
+
+        cmds = plan.get("commands") or []
+        actions_str = ",".join(c["action"] for c in cmds if c.get("action"))
+        msg_str = next((c.get("text", "") for c in cmds if c.get("action") == "SHOW_MESSAGE"), "")
+        comp_str = ""
+        if plan.get("companion") is not None:
+            c = plan["companion"]
+            if c.get("state") != "idle":
+                comp_str = format_companion_payload(c["state"], c.get("task", "")) or ""
+
+        display_str = str(plan.get("display_en") or "").strip()
+        if not display_str:
+            if "|" in comp_str:
+                display_str = comp_str.split("|", 1)[1]
+            elif msg_str:
+                display_str = msg_str[:24]
+            elif actions_str:
+                display_str = actions_str.replace("SET_", "").replace("_", " ")[:24]
+            else:
+                display_str = "Gemini Replied"
+
+        reply_zh = str(plan.get("reply_zh") or "已執行。")
+        snap = self.ai.status_snapshot()
+
+        saved = self.db.record_event(
+            {
+                "device": target_id,
+                "event": "XIAO_TOUCH_VOICE",
+                "mode": snap["provider"],
+                "actions": actions_str,
+                "display": display_str,
+                "audio_bytes": len(wav_bytes),
+                "audio_peak": int(peak or 0),
+                "duration_ms": int(duration_ms or 0),
+                "reply": reply_zh[:120],
+            },
+            source="xiao_touch",
+        )
+        self.mqtt.publish_event(saved)
+        for cmd in cmds:
+            self.db.record_command(
+                target_id, cmd["action"], cmd.get("text", ""), 200, True, True, "xiao_touch_local", "xiao_touch"
+            )
+
+        with self._companion_lock:
+            next_seq = int(self._last_xiao_voice.get("seq") or 0) + 1
+            self._last_xiao_voice = {
+                "seq": next_seq,
+                "reply_zh": reply_zh,
+                "display": display_str,
+                "actions": actions_str,
+                "peak": int(peak or 0),
+                "raw_peak": int(raw_peak or 0),
+                "ui_action": plan.get("ui_action"),
+                "utc": utc_now_iso(),
+            }
+
+        return 200, {
+            "ok": True,
+            "actions": actions_str,
+            "message": msg_str,
+            "companion": comp_str,
+            "display": display_str[:28],
+            "reply_zh": reply_zh,
+            "reason": "ok",
+        }
 
     def get_companion_state(self):
         with self._companion_lock:
@@ -888,6 +994,7 @@ def make_handler(runtime, quiet=False):
                         "gateway_webhook_url": runtime.suggested_webhook_url(),
                         "mqtt": runtime.mqtt.status_snapshot(),
                         "ai": runtime.ai.status_snapshot(),
+                        "last_xiao_voice": runtime.get_last_xiao_voice(),
                     },
                 )
                 return
@@ -1166,6 +1273,52 @@ def make_handler(runtime, quiet=False):
                     sec = body.get("seconds", 4)
                 code, res = runtime.run_xiao_mic_voice(seconds=sec)
                 self._send_json(code, res)
+                return
+
+            if path == "/api/ai/xiao-upload":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length <= 44 or length > 524288:
+                    self._send_json(400, {"ok": False, "reason": "bad_audio_length"})
+                    return
+                wav_bytes = self.rfile.read(length)
+                def _h_int(hname):
+                    try:
+                        return int(self.headers.get(hname, "0"))
+                    except ValueError:
+                        return 0
+                code, res = runtime.handle_xiao_uploaded_audio(
+                    wav_bytes,
+                    peak=_h_int("X-Audio-Peak"),
+                    raw_peak=_h_int("X-Audio-Raw-Peak"),
+                    duration_ms=_h_int("X-Audio-Duration-Ms"),
+                )
+                self._send_json(code, res)
+                return
+
+            if path == "/api/xiao/ai-config":
+                body, err = self._read_json_body()
+                if err is not None:
+                    self._send_json(400, {"ok": False, "reason": err})
+                    return
+                # Ensure all fields are string-encoded for ESP32 flat JSON parser.
+                payload = {}
+                for k in ("mode", "url", "api_key", "model", "seconds"):
+                    if k in body and body[k] is not None:
+                        payload[k] = str(body[k])
+                code, ctype, raw, hdrs = runtime.proxy_device_http(
+                    "POST", "/api/ai-voice/config", body=payload, timeout_s=5.0
+                )
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
+            if path == "/api/xiao/ai-trigger":
+                qs_sec = parse_qs(parsed.query).get("sec", [""])[0]
+                tpath = f"/api/ai-voice/trigger?sec={qs_sec}" if qs_sec else "/api/ai-voice/trigger"
+                code, ctype, raw, hdrs = runtime.proxy_device_http("POST", tpath, timeout_s=4.0)
+                self._send_raw(code, ctype, raw, hdrs)
                 return
 
             if path == "/api/webhook/sync":

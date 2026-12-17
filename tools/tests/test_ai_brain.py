@@ -44,6 +44,7 @@ class FakeAiOpener:
         self.next_text = json.dumps(
             {
                 "reply_zh": "好的，已調暗螢幕並開始 25 分鐘專注，加油！",
+                "display_en": "Focus 25m Started!",
                 "commands": [
                     {"action": "SET_BRIGHTNESS_30", "text": ""},
                     {"action": "FORMAT_FLASH", "text": ""},
@@ -278,6 +279,31 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         self.assertEqual(bcode, 409)
         self.assertFalse(bres["ok"])
         self.assertIn("BUSY", bres["reason"])
+
+        # 4f. On-device XIAO touch voice upload (/api/ai/xiao-upload raw audio/wav -> flat local actions)
+        fake_wav = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x01\x00\x02"
+        up_req = Request(
+            self.base_url + "/api/ai/xiao-upload",
+            data=fake_wav,
+            headers={
+                "Content-Type": "audio/wav",
+                "X-Audio-Peak": "19200",
+                "X-Audio-Raw-Peak": "2400",
+                "X-Audio-Duration-Ms": "4000",
+            },
+            method="POST",
+        )
+        with self.opener.open(up_req, timeout=5) as resp:
+            ures = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(ures["ok"])
+            self.assertEqual(ures["actions"], "SET_BRIGHTNESS_30,SET_FOCUS_25")
+            self.assertEqual(ures["display"], "Focus 25m Started!")
+            self.assertEqual(ures["companion"], "working|Focus 25m")
+        with self.opener.open(self.base_url + "/api/overview", timeout=5) as resp:
+            ov = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(ov["last_xiao_voice"]["seq"], 1)
+            self.assertEqual(ov["last_xiao_voice"]["display"], "Focus 25m Started!")
 
         # 5. If Gemini fails (HTTP 500), Gateway smoothly falls back to offline rule parser!
         self.xiao.commands.clear()

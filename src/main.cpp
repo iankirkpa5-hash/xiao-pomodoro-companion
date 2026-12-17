@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "ai_voice_client.h"
 #include "app_state.h"
 #include "ble_service.h"
 #include "camera_capture.h"
@@ -26,6 +27,9 @@ constexpr uint32_t POST_SETTINGS_IDLE_BLOCK_MS = 5000;
 constexpr uint16_t CAMERA_STRIP_HEIGHT = 80;
 constexpr uint32_t CAMERA_ERROR_DISPLAY_MS = 2500;
 constexpr uint8_t CAMERA_MODE_TAP_MAX_Y = 64;
+constexpr uint16_t AI_MIC_TAP_MIN_Y = 174;
+constexpr uint16_t AI_MIC_TAP_MIN_X = 52;
+constexpr uint16_t AI_MIC_TAP_MAX_X = 188;
 constexpr uint32_t WIFI_VIEW_REFRESH_MS = 1000;
 constexpr uint32_t BLE_VIEW_REFRESH_MS = 1000;
 
@@ -40,6 +44,7 @@ unsigned long companion_until_ms = 0;
 unsigned long companion_anim_ms = 0;
 uint8_t companion_anim_step = 0;
 uint32_t companion_last_sec = UINT32_MAX;
+AiVoicePhase last_ai_voice_phase = AiVoicePhase::Idle;
 bool settings_active = false;
 bool wifi_view_active = false;
 unsigned long wifi_view_last_refresh_ms = 0;
@@ -508,6 +513,109 @@ void updateCompanionView(unsigned long now) {
   }
 }
 
+void showAiVoiceBanner(CompanionState st, const char *text, uint32_t duration_ms, unsigned long now) {
+  idle_screen_active = false;
+  remote_message_active = false;
+  companion_active = true;
+  companion_state = st;
+  strncpy(companion_task, text ? text : "", sizeof(companion_task) - 1);
+  companion_task[sizeof(companion_task) - 1] = '\0';
+  companion_until_ms = now + duration_ms;
+  companion_anim_ms = now;
+  companion_anim_step = 0;
+  companion_last_sec = remaining_seconds;
+  paused_since_ms = now;
+  ui_draw_companion_screen(companion_state, companion_task, 0, true);
+}
+
+void startOnDeviceAiVoice(unsigned long now) {
+  if (!wifi_snapshot().connected) {
+    showAiVoiceBanner(CompanionState::Error, "Wi-Fi Offline", 3500, now);
+    Serial.println("AI voice tap rejected: wifi_offline");
+    return;
+  }
+  const AiVoiceStatus st = ai_voice_status();
+  if (!ai_voice_trigger(0)) {
+    Serial.println("AI voice tap ignored: busy");
+    return;
+  }
+  last_ai_voice_phase = AiVoicePhase::Recording;
+  char label[32];
+  snprintf(label, sizeof(label), "Listening %us...", static_cast<unsigned>(st.seconds));
+  showAiVoiceBanner(CompanionState::Thinking, label, 25000, now);
+  Serial.printf("AI voice triggered from touch (sec=%u mode=%s)\n",
+                static_cast<unsigned>(st.seconds), st.mode);
+}
+
+void updateAiVoice(unsigned long now) {
+  const AiVoicePhase phase = ai_voice_phase();
+  if (phase != last_ai_voice_phase) {
+    last_ai_voice_phase = phase;
+    if (phase == AiVoicePhase::Recording) {
+      const AiVoiceStatus st = ai_voice_status();
+      char label[32];
+      snprintf(label, sizeof(label), "Listening %us...", static_cast<unsigned>(st.seconds));
+      showAiVoiceBanner(CompanionState::Thinking, label, 25000, now);
+    } else if (phase == AiVoicePhase::Thinking) {
+      showAiVoiceBanner(CompanionState::Working, "AI Thinking...", 25000, now);
+    }
+  }
+
+  AiVoiceOutcome out;
+  if (!ai_voice_take_outcome(out)) {
+    return;
+  }
+  last_ai_voice_phase = AiVoicePhase::Idle;
+
+  if (!out.ok) {
+    showAiVoiceBanner(CompanionState::Error,
+                      out.reason[0] ? out.reason : "AI Failed",
+                      4000,
+                      now);
+    return;
+  }
+
+  bool screen_claimed = false;
+  if (out.actions[0] != '\0') {
+    char buf[sizeof(out.actions)];
+    strncpy(buf, out.actions, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    char *save = nullptr;
+    uint8_t executed = 0;
+    for (char *tok = strtok_r(buf, ",", &save); tok != nullptr && executed < 4;
+         tok = strtok_r(nullptr, ",", &save)) {
+      while (*tok == ' ') ++tok;
+      if (*tok == '\0') continue;
+      if (strcmp(tok, "SHOW_MESSAGE") == 0 && out.message[0] != '\0') {
+        char cmd[48];
+        snprintf(cmd, sizeof(cmd), "SHOW_MESSAGE %s", out.message);
+        const RemoteCommandResult r = remote_control_dispatch_text(cmd, "xiao_ai");
+        if (r.ok) screen_claimed = true;
+      } else {
+        const RemoteCommandResult r = remote_control_dispatch_text(tok, "xiao_ai");
+        if (r.ok && (strcmp(tok, "START") == 0 || strcmp(tok, "RESET") == 0)) {
+          screen_claimed = true;
+        }
+      }
+      executed++;
+    }
+  }
+
+  if (out.companion[0] != '\0' && strcmp(out.companion, "idle") != 0) {
+    char cmd[68];
+    snprintf(cmd, sizeof(cmd), "SET_COMPANION %s", out.companion);
+    const RemoteCommandResult r = remote_control_dispatch_text(cmd, "xiao_ai");
+    if (r.ok) screen_claimed = true;
+  }
+
+  if (!screen_claimed) {
+    showAiVoiceBanner(CompanionState::Done,
+                      out.display[0] ? out.display : "AI Replied!",
+                      6000,
+                      now);
+  }
+}
+
 const char *currentUiScreenName() {
   if (camera_view_active || camera_error_active) return "camera";
   if (wifi_view_active) return "wifi";
@@ -806,6 +914,9 @@ void handleInput(unsigned long now) {
     return;
   }
   if (companion_active) {
+    if (ai_voice_is_busy()) {
+      return;
+    }
     if (event != InputEvent::None) {
       companion_active = false;
       companion_state = CompanionState::Idle;
@@ -952,6 +1063,10 @@ void handleInput(unsigned long now) {
   }
 
   if (event == InputEvent::ShortPress) {
+    if (touch.y >= AI_MIC_TAP_MIN_Y && touch.x >= AI_MIC_TAP_MIN_X && touch.x <= AI_MIC_TAP_MAX_X) {
+      startOnDeviceAiVoice(now);
+      return;
+    }
     if (idle_screen_active) {
       wakeFromIdleToFocus(now);
       Serial.printf("Idle tap: x=%u y=%u\n", touch.x, touch.y);
@@ -1012,6 +1127,7 @@ void setup() {
   Serial.println("Display initialized");
   wifi_begin();
   webhook_begin();
+  ai_voice_begin();
   remote_control_begin({currentUiScreenName, executeRemoteAction, currentCompanionSnapshot});
   ble_service_begin();
 }
@@ -1021,6 +1137,7 @@ void loop() {
 
   finishSessionFeedbackIfReady(now);
   finishRemoteMessageIfReady(now);
+  updateAiVoice(now);
   updateCompanionView(now);
   handleInput(now);
   updateCameraView(millis());

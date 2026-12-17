@@ -486,6 +486,22 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
         <input id="aiChatInput" type="text" placeholder="直接跟 Gemini 對話或下指令..." onkeydown="if(event.key==='Enter')sendAiChat()">
         <button class="compact primary" onclick="sendAiChat()">送出</button>
       </div>
+      <div class="topic-box" style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <span id="xiaoTouchAiLine" style="color:var(--ink);font-weight:600">XIAO 圓屏觸控語音（點底部 [AI MIC] 免開網頁）：偵測中...</span>
+          <div class="row nowrap" style="flex:0 0 auto;gap:5px">
+            <select id="xiaoAiMode" style="min-width:130px;padding:4px 8px;font-size:11px" onchange="onXiaoAiModeChange()">
+              <option value="gateway">Gateway 自動模式（相容 FlClash）</option>
+              <option value="direct">XIAO 直連雲端（100% 脫離電腦）</option>
+            </select>
+            <button class="compact green" onclick="saveXiaoAiConfig()">寫入 XIAO</button>
+          </div>
+        </div>
+        <div id="xiaoDirectRow" class="row" style="display:none;margin-top:6px">
+          <input id="xiaoDirectUrl" type="text" placeholder="選填直連 URL（留空預設 Gemini HTTPS）" style="font-size:11px;padding:5px 8px">
+          <input id="xiaoDirectKey" type="password" placeholder="直連 API Key（寫入 XIAO NVS）" style="font-size:11px;padding:5px 8px">
+        </div>
+      </div>
     </div>
   </div>
 
@@ -728,6 +744,12 @@ async function loadOverview(){
     }
     if (d.ai){
       renderAiStatus(d.ai);
+    }
+    if (dev && dev.status && dev.status.ai_voice){
+      renderXiaoTouchAiStatus(dev.status.ai_voice);
+    }
+    if (d.last_xiao_voice){
+      maybeHandleXiaoTouchVoice(d.last_xiao_voice);
     }
   }catch(_){
     setToast('Gateway 同步失敗，請確認 gateway/server.py 仍在執行');
@@ -987,6 +1009,79 @@ function renderAiStatus(a){
     $('aiStatsLine').textContent = `引擎：${a.provider} / ${a.model} · 對話 ${a.requests} 次 · 視覺看圖 ${a.vision_requests} 次${a.last_error ? ' · 上次錯誤: ' + a.last_error : ''}`;
   } else {
     $('aiStatsLine').textContent = `目前引擎：離線規則解析器${a.last_error ? '（上次 AI 錯誤：' + a.last_error + '）' : '（填入 Gemini API Key 即可升級智慧管家與看圖）'}`;
+  }
+}
+
+let xiaoTouchAiHydrated = false;
+let lastXiaoVoiceSeq = null;
+
+function onXiaoAiModeChange(){
+  const direct = $('xiaoAiMode').value === 'direct';
+  $('xiaoDirectRow').style.display = direct ? 'flex' : 'none';
+}
+
+function renderXiaoTouchAiStatus(v){
+  if (!v) return;
+  if (!xiaoTouchAiHydrated){
+    $('xiaoAiMode').value = v.mode === 'direct' ? 'direct' : 'gateway';
+    onXiaoAiModeChange();
+    xiaoTouchAiHydrated = true;
+  }
+  const modeLabel = v.mode === 'direct' ? '直連雲端（免電腦）' : 'Gateway 自動代理';
+  $('xiaoTouchAiLine').textContent =
+    `XIAO 圓屏 [AI MIC]：${modeLabel} · 目標 ${v.target} · 錄音 ${v.sec}s · 成功 ${v.ok}/${v.requests}${v.busy ? ' · 處理中...' : ''}`;
+}
+
+async function saveXiaoAiConfig(){
+  if (!lanOnline){ setToast('設定 XIAO 本機語音需要 XIAO 連上區網 Wi-Fi'); return; }
+  const mode = $('xiaoAiMode').value;
+  const payload = { mode, seconds: '4' };
+  if (mode === 'direct'){
+    const u = $('xiaoDirectUrl').value.trim();
+    const k = $('xiaoDirectKey').value.trim();
+    if (u) payload.url = u;
+    if (k) payload.api_key = k;
+    payload.model = getSelectedAiModel() || 'gemini-3.5-flash-lite';
+  } else {
+    payload.url = '';
+  }
+  setToast('正在寫入 XIAO 本機 NVS 語音模式...');
+  try{
+    const r = await fetch('/api/xiao/ai-config', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    const d = await r.json();
+    $('xiaoDirectKey').value = '';
+    if (d.ok){
+      setToast(`已寫入 XIAO：${d.mode === 'direct' ? '直連雲端模式（可脫離電腦）' : 'Gateway 自動模式（目標 ' + d.target + '）'}`);
+      loadOverview();
+    } else {
+      setToast('寫入失敗：' + (d.reason || 'err'));
+    }
+  }catch(_){
+    setToast('寫入 XIAO 語音設定失敗');
+  }
+}
+
+function maybeHandleXiaoTouchVoice(v){
+  const seq = Number(v.seq || 0);
+  if (lastXiaoVoiceSeq === null){
+    lastXiaoVoiceSeq = seq;
+    return;
+  }
+  if (seq > lastXiaoVoiceSeq){
+    lastXiaoVoiceSeq = seq;
+    const actTag = v.actions ? ` → ${v.actions}` : '';
+    appendChatBubble('user', `👆（在 XIAO 圓屏點 [AI MIC] 講話 · 峰值 ${v.peak || 0}）`);
+    appendChatBubble('ai', `[XIAO 圓屏觸控 → Gemini] ${v.reply_zh}${actTag}`);
+    $('nlReply').textContent = `[XIAO 圓屏觸控] ${v.reply_zh}`;
+    setToast(`[XIAO 圓屏] ${v.reply_zh}`);
+    speakText(v.reply_zh);
+    if (v.ui_action === 'take_photo') takePhoto();
+    else if (v.ui_action === 'start_live') startLive();
+    else if (v.ui_action === 'stop_live') stopLive();
   }
 }
 

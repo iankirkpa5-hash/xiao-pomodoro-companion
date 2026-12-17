@@ -372,6 +372,22 @@ WebhookStats webhook_stats() {
   return copy;
 }
 
+bool webhook_copy_url(char *out, size_t out_size) {
+  if (out == nullptr || out_size == 0) {
+    return false;
+  }
+  taskENTER_CRITICAL(&webhook_mux);
+  const bool has = configured_url[0] != '\0';
+  if (has) {
+    strncpy(out, configured_url, out_size - 1);
+    out[out_size - 1] = '\0';
+  } else {
+    out[0] = '\0';
+  }
+  taskEXIT_CRITICAL(&webhook_mux);
+  return has;
+}
+
 bool webhook_set_url(const char *url) {
   if (!isValidWebhookUrl(url)) {
     return false;

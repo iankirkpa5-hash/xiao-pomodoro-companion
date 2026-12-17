@@ -510,6 +510,19 @@ void ui_draw_static_pomodoro_home() {
 
   drawTimerText();
   ui_draw_status_text();
+
+  // Bottom touch pill button for 1-tap on-device AI voice ("AI MIC")
+  const uint16_t pill_bg = color565(12, 26, 44);
+  const uint16_t pill_bd = color565(76, 224, 245);
+  const uint16_t pill_dot = color565(242, 92, 84);
+  const uint16_t pill_fg = color565(242, 250, 255);
+  display->fillRoundRect(76, 184, 88, 22, 11, pill_bg);
+  display->drawRoundRect(76, 184, 88, 22, 11, pill_bd);
+  display->fillCircle(91, 195, 3, pill_dot);
+  display->setTextSize(1);
+  display->setTextColor(pill_fg);
+  display->setCursor(100, 191);
+  display->print("AI MIC");
 }
 
 void ui_draw_idle_screen() {
@@ -534,6 +547,17 @@ void ui_draw_idle_screen() {
   display->setTextSize(1);
   display->setCursor(84, 144);
   display->print("Tap to focus");
+
+  const uint16_t pill_bg = color565(12, 26, 44);
+  const uint16_t pill_bd = color565(76, 224, 245);
+  const uint16_t pill_dot = color565(242, 92, 84);
+  const uint16_t pill_fg = color565(242, 250, 255);
+  display->fillRoundRect(76, 184, 88, 22, 11, pill_bg);
+  display->drawRoundRect(76, 184, 88, 22, 11, pill_bd);
+  display->fillCircle(91, 195, 3, pill_dot);
+  display->setTextColor(pill_fg);
+  display->setCursor(100, 191);
+  display->print("AI MIC");
 
   resetHomeStatusCaches();
 }

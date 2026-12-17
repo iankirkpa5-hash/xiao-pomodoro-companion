@@ -34,6 +34,7 @@ SYSTEM_PROMPT = """You are the local AI brain for a physical desktop gadget call
 Return ONLY a valid JSON object matching this exact schema:
 {
   "reply_zh": "Concise, warm Traditional Chinese spoken reply (<= 90 chars)",
+  "display_en": "Short printable ASCII summary <= 24 chars for the 240x240 round screen (e.g. 'Focus 25m OK', 'Done: 5 today', 'Take a break!')",
   "commands": [{"action": "<ALLOWLISTED_ACTION>", "text": "<optional ASCII <= 32 chars>"}],
   "companion": {"state": "thinking|working|done|error|idle", "task": "<optional ASCII <= 24 chars>"} or null,
   "ui_action": "take_photo" | "start_live" | "stop_live" | null
@@ -115,6 +116,7 @@ def sanitize_ai_plan(plan_obj):
         return None
 
     reply_zh = str(plan_obj.get("reply_zh") or "").strip()[:240]
+    display_en = sanitize_ascii_message(str(plan_obj.get("display_en") or ""))[:24]
     clean_cmds = []
     rejected_actions = []
 
@@ -148,6 +150,7 @@ def sanitize_ai_plan(plan_obj):
 
     return {
         "reply_zh": reply_zh or "好的，已為您處理。",
+        "display_en": display_en,
         "commands": clean_cmds,
         "companion": clean_comp,
         "ui_action": ui_action,

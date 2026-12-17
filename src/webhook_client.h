@@ -30,6 +30,8 @@ bool webhook_emit(
 
 // Snapshot stats for diagnostics or UI.
 WebhookStats webhook_stats();
+// Copy the active webhook URL (empty string if disabled). Thread-safe.
+bool webhook_copy_url(char *out, size_t out_size);
 
 // Programmatic NVS webhook configuration (used by both Serial and LAN HTTP API).
 bool webhook_set_url(const char *url);

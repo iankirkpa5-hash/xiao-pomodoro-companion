@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <string.h>
+#include "ai_voice_client.h"
 #include "app_state.h"
 #include "camera_capture.h"
 #include "config.h"
@@ -597,6 +598,7 @@ void handleRoot() {
 void handleStatus() {
   const WifiSnapshot &ws = wifi_snapshot();
   const WebhookStats wh = webhook_stats();
+  const AiVoiceStatus aiv = ai_voice_status();
   const PomodoroConfig &cfg = config_get();
   const char *screen =
       device_hooks.ui_screen_name != nullptr ? device_hooks.ui_screen_name() : "unknown";
@@ -622,7 +624,7 @@ void handleStatus() {
     }
   }
 
-  char body[960];
+  char body[1280];
   snprintf(
       body,
       sizeof(body),
@@ -633,6 +635,8 @@ void handleStatus() {
       "\"channel\":%ld,\"cred_source\":\"%s\",\"net_detail\":\"%s\",\"ntp_synced\":%s,\"time\":%s},"
       "\"webhook\":{\"enabled\":%s,\"target\":\"%s\",\"sent\":%lu,\"fail\":%lu,\"last_http\":%ld},"
       "\"companion\":{\"active\":%s,\"state\":\"%s\",\"task\":\"%s\"},"
+      "\"ai_voice\":{\"mode\":\"%s\",\"model\":\"%s\",\"target\":\"%s\",\"has_key\":%s,"
+      "\"sec\":%u,\"busy\":%s,\"requests\":%lu,\"ok\":%lu,\"last_http\":%ld,\"last_reason\":\"%s\"},"
       "\"remote\":{\"handled\":%lu,\"rejected\":%lu},"
       "\"camera\":{\"streaming\":%s,\"fps_x10\":%u,\"remaining_s\":%lu,\"temp_c_x10\":%ld}}",
       APP_VERSION,
@@ -663,6 +667,16 @@ void handleStatus() {
       comp_active ? "true" : "false",
       comp_state,
       comp_task,
+      aiv.mode,
+      aiv.model,
+      aiv.masked_url,
+      aiv.has_api_key ? "true" : "false",
+      static_cast<unsigned>(aiv.seconds),
+      aiv.phase != AiVoicePhase::Idle ? "true" : "false",
+      static_cast<unsigned long>(aiv.requests),
+      static_cast<unsigned long>(aiv.ok_count),
+      static_cast<long>(aiv.last_http),
+      aiv.last_reason,
       static_cast<unsigned long>(commands_handled),
       static_cast<unsigned long>(commands_rejected),
       stream_running ? "true" : "false",
@@ -988,6 +1002,61 @@ void handleWebhookTestPost() {
   server.send(200, "application/json", "{\"ok\":true,\"queued\":true}");
 }
 
+void handleAiVoiceConfigPost() {
+  char mode[16] = "";
+  char url[164] = "";
+  char key[100] = "";
+  char model[52] = "";
+  char sec_str[8] = "";
+  bool has_mode = false, has_url = false, has_key = false, has_model = false;
+  int sec = 0;
+
+  if (server.hasArg("plain")) {
+    const String plain = server.arg("plain");
+    if (plain.length() > 0 && plain.length() <= 512) {
+      has_mode = extractJsonStringField(plain.c_str(), "mode", mode, sizeof(mode));
+      has_url = extractJsonStringField(plain.c_str(), "url", url, sizeof(url));
+      has_key = extractJsonStringField(plain.c_str(), "api_key", key, sizeof(key));
+      has_model = extractJsonStringField(plain.c_str(), "model", model, sizeof(model));
+      if (extractJsonStringField(plain.c_str(), "seconds", sec_str, sizeof(sec_str))) {
+        sec = atoi(sec_str);
+      }
+    }
+  }
+  const bool ok = ai_voice_configure(
+      has_mode ? mode : nullptr,
+      has_url ? url : nullptr,
+      has_key ? key : nullptr,
+      has_model ? model : nullptr,
+      sec);
+  memset(key, 0, sizeof(key));
+  const AiVoiceStatus st = ai_voice_status();
+  char resp[256];
+  snprintf(resp, sizeof(resp),
+           "{\"ok\":%s,\"mode\":\"%s\",\"model\":\"%s\",\"target\":\"%s\",\"has_key\":%s,\"sec\":%u}",
+           ok ? "true" : "false",
+           st.mode, st.model, st.masked_url,
+           st.has_api_key ? "true" : "false",
+           static_cast<unsigned>(st.seconds));
+  sendJsonCorsHeaders();
+  server.send(ok ? 200 : 400, "application/json", resp);
+}
+
+void handleAiVoiceTriggerPost() {
+  uint8_t sec = 0;
+  if (server.hasArg("sec")) {
+    const long v = server.arg("sec").toInt();
+    if (v >= 1 && v <= 5) sec = static_cast<uint8_t>(v);
+  }
+  const bool started = ai_voice_trigger(sec);
+  sendJsonCorsHeaders();
+  if (!started) {
+    server.send(409, "application/json", "{\"ok\":false,\"reason\":\"busy_or_offline\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true,\"started\":true}");
+}
+
 bool writeClientAll(WiFiClient &client, const uint8_t *data, size_t len) {
   size_t sent = 0;
   while (sent < len && client.connected() && !stream_stop_requested) {
@@ -1181,6 +1250,8 @@ void startServerIfNeeded() {
     server.on("/api/webhook/set", HTTP_POST, handleWebhookSetPost);
     server.on("/api/webhook/clear", HTTP_POST, handleWebhookClearPost);
     server.on("/api/webhook/test", HTTP_POST, handleWebhookTestPost);
+    server.on("/api/ai-voice/config", HTTP_POST, handleAiVoiceConfigPost);
+    server.on("/api/ai-voice/trigger", HTTP_POST, handleAiVoiceTriggerPost);
     server.onNotFound(handleNotFound);
     server.begin();
     server_started = true;
