@@ -793,6 +793,86 @@ void handleCameraStreamStop() {
   server.send(200, "application/json", "{\"ok\":true,\"stopping\":true}");
 }
 
+void handleAudioRecord() {
+  uint32_t sec = 4U;
+  if (server.hasArg("sec")) {
+    const String s = server.arg("sec");
+    const long v = s.toInt();
+    if (v < 1L || v > 5L) {
+      sendJsonCorsHeaders();
+      server.send(400, "application/json", "{\"ok\":false,\"reason\":\"BAD_DURATION\"}");
+      return;
+    }
+    sec = static_cast<uint32_t>(v);
+  }
+
+  const bool camera_busy =
+      camera_capture_is_active() ||
+      camera_wifi_stream_is_active() ||
+      camera_display_state() != CameraDisplayState::Off;
+  const bool mic_ok = microphone_read_level().ok;
+
+  if (!camera_busy && mic_ok && !pcm_capture_is_active() && device_hooks.execute_action != nullptr) {
+    char payload[32];
+    snprintf(payload, sizeof(payload), "thinking|Listening %lus...", static_cast<unsigned long>(sec));
+    device_hooks.execute_action(RemoteAction::SetCompanion, payload, millis());
+  }
+
+  WifiAudioResult rec = pcm_capture_wifi_wav(sec, mic_ok, camera_busy);
+  if (rec.error != nullptr || rec.wav_bytes == nullptr || rec.length == 0) {
+    const char *reason = rec.error ? rec.error : "capture_err";
+    uint16_t status = 503;
+    if (strcmp(reason, "BAD_DURATION") == 0) status = 400;
+    else if (strcmp(reason, "BUSY") == 0) status = 409;
+    pcm_capture_wifi_free(rec);
+
+    char resp[96];
+    snprintf(resp, sizeof(resp), "{\"ok\":false,\"reason\":\"%s\"}", reason);
+    sendJsonCorsHeaders();
+    server.send(status, "application/json", resp);
+    Serial.printf("Remote audio record rejected: %s\n", reason);
+    return;
+  }
+
+  char hdr[24];
+  sendJsonCorsHeaders();
+  server.sendHeader(
+      "Access-Control-Expose-Headers",
+      "X-Audio-Sample-Rate, X-Audio-Duration-Ms, X-Audio-Peak, X-Audio-Raw-Peak, X-Audio-Size-Bytes");
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(rec.sample_rate));
+  server.sendHeader("X-Audio-Sample-Rate", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(rec.duration_ms));
+  server.sendHeader("X-Audio-Duration-Ms", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(rec.peak_abs));
+  server.sendHeader("X-Audio-Peak", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(rec.raw_peak));
+  server.sendHeader("X-Audio-Raw-Peak", hdr);
+  snprintf(hdr, sizeof(hdr), "%lu", static_cast<unsigned long>(rec.length));
+  server.sendHeader("X-Audio-Size-Bytes", hdr);
+
+  server.setContentLength(rec.length);
+  server.send(200, "audio/wav", "");
+  WiFiClient client = server.client();
+  size_t sent = 0;
+  while (sent < rec.length && client.connected()) {
+    const size_t chunk = (rec.length - sent > 2048U) ? 2048U : (rec.length - sent);
+    const size_t written = client.write(rec.wav_bytes + sent, chunk);
+    if (written == 0) {
+      break;
+    }
+    sent += written;
+    yield();
+  }
+
+  Serial.printf("Remote audio WAV sent: sec=%lu bytes=%lu/%lu raw_peak=%lu peak=%lu\n",
+                static_cast<unsigned long>(sec),
+                static_cast<unsigned long>(sent),
+                static_cast<unsigned long>(rec.length),
+                static_cast<unsigned long>(rec.raw_peak),
+                static_cast<unsigned long>(rec.peak_abs));
+  pcm_capture_wifi_free(rec);
+}
+
 void handleWifiScanPost() {
   const uint32_t seq = wifi_snapshot().scan_seq;
   const bool started = wifi_start_scan();
@@ -1092,6 +1172,7 @@ void startServerIfNeeded() {
     server.on("/api/command", HTTP_POST, handleCommandPost);
     server.on("/api/camera/snapshot", HTTP_GET, handleCameraSnapshot);
     server.on("/api/camera/stream/stop", HTTP_POST, handleCameraStreamStop);
+    server.on("/api/audio/record", HTTP_GET, handleAudioRecord);
     server.on("/api/wifi/scan", HTTP_POST, handleWifiScanPost);
     server.on("/api/wifi/scan", HTTP_GET, handleWifiScanGet);
     server.on("/api/wifi/connect", HTTP_POST, handleWifiConnectPost);

@@ -374,6 +374,109 @@ class GatewayRuntime:
             "results": results,
         }
 
+    def record_xiao_audio(self, seconds=4, device_id=None):
+        try:
+            sec = int(seconds)
+        except (TypeError, ValueError):
+            sec = 4
+        sec = max(1, min(5, sec))
+        audio_headers = (
+            "X-Audio-Sample-Rate",
+            "X-Audio-Duration-Ms",
+            "X-Audio-Peak",
+            "X-Audio-Raw-Peak",
+            "X-Audio-Size-Bytes",
+        )
+        return self.proxy_device_http(
+            "GET",
+            f"/api/audio/record?sec={sec}",
+            device_id=device_id,
+            timeout_s=float(sec) + 8.0,
+            extra_header_names=audio_headers,
+        )
+
+    def run_xiao_mic_voice(self, seconds=4, device_id=None):
+        if not self.ai.is_ready():
+            return 400, {
+                "ok": False,
+                "reason": "ai_not_configured",
+                "reply_zh": "請先在底部卡片填入 Gemini API Key 並啟用 AI。",
+            }
+        try:
+            sec = max(1, min(5, int(seconds)))
+        except (TypeError, ValueError):
+            sec = 4
+
+        target_id = device_id or self.default_device_id
+        code, ctype, raw, hdrs = self.record_xiao_audio(seconds=sec, device_id=target_id)
+        if code != 200 or not raw.startswith(b"RIFF") or b"WAVE" not in raw[:16]:
+            reason = f"http_{code}"
+            try:
+                err_obj = json.loads(raw.decode("utf-8", errors="ignore"))
+                if isinstance(err_obj, dict) and err_obj.get("reason"):
+                    reason = str(err_obj["reason"])
+            except Exception:
+                pass
+            if code == 409:
+                msg = "XIAO 麥克風或相機目前忙線中（請先停止相機 Live 串流），稍後再試。"
+            elif code == 404:
+                msg = "XIAO 韌體尚未支援 /api/audio/record，請先燒錄 v4.7 韌體。"
+            else:
+                msg = f"向 XIAO 麥克風收音失敗（{reason}），請確認設備連線正常。"
+            return (code if code >= 400 else 502), {
+                "ok": False,
+                "reason": f"xiao_audio_failed:{reason}",
+                "reply_zh": msg,
+            }
+
+        def _hdr_int(name):
+            try:
+                return int(hdrs.get(name) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        peak = _hdr_int("X-Audio-Peak")
+        raw_peak = _hdr_int("X-Audio-Raw-Peak")
+
+        vcode, vres = self.run_ai_voice(raw, mime_type="audio/wav", device_id=target_id)
+        # Keep XIAO Round Display crisp: shift from blue "Listening..." to green "Replied" or idle.
+        if vcode == 200:
+            if not vres.get("commands") and not vres.get("companion"):
+                try:
+                    self.dispatch_command(target_id, "SET_COMPANION", "done|Gemini Replied", source="xiao_mic")
+                except Exception:
+                    pass
+            saved = self.db.record_event(
+                {
+                    "device": target_id,
+                    "event": "XIAO_MIC_VOICE",
+                    "mode": str(vres.get("engine") or "gemini"),
+                    "seconds": sec,
+                    "audio_bytes": len(raw),
+                    "audio_peak": peak,
+                    "reply": str(vres.get("reply_zh") or "")[:120],
+                },
+                source="xiao_mic",
+            )
+            self.mqtt.publish_event(saved)
+        else:
+            try:
+                self.dispatch_command(target_id, "SET_COMPANION", "idle", source="xiao_mic")
+            except Exception:
+                pass
+
+        vres = dict(vres)
+        vres.update(
+            {
+                "source": "xiao_mic",
+                "seconds": sec,
+                "audio_bytes": len(raw),
+                "audio_peak": peak,
+                "audio_raw_peak": raw_peak,
+            }
+        )
+        return vcode, vres
+
     def get_companion_state(self):
         with self._companion_lock:
             return dict(self._companion_state)
@@ -864,6 +967,12 @@ def make_handler(runtime, quiet=False):
                 self._send_raw(code, ctype, raw, hdrs)
                 return
 
+            if path == "/api/audio/record":
+                sec_raw = qs.get("sec", ["4"])[0]
+                code, ctype, raw, hdrs = runtime.record_xiao_audio(seconds=sec_raw)
+                self._send_raw(code, ctype, raw, hdrs)
+                return
+
             if path == "/api/camera/live-grab":
                 jpeg_bytes, size_lbl = runtime.get_last_stream_jpeg(max_age_s=6.0)
                 if not jpeg_bytes:
@@ -1040,6 +1149,22 @@ def make_handler(runtime, quiet=False):
                     self._send_json(400, {"ok": False, "reason": "invalid_base64"})
                     return
                 code, res = runtime.run_ai_voice(audio_bytes, mime_type=mime)
+                self._send_json(code, res)
+                return
+
+            if path == "/api/ai/xiao-voice":
+                sec = 4
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    body, err = self._read_json_body()
+                    if err is not None:
+                        self._send_json(400, {"ok": False, "reason": err})
+                        return
+                    sec = body.get("seconds", 4)
+                code, res = runtime.run_xiao_mic_voice(seconds=sec)
                 self._send_json(code, res)
                 return
 

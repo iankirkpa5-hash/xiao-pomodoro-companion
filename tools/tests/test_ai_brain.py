@@ -85,6 +85,7 @@ class FakeAiOpener:
 class FakeXiaoClient:
     def __init__(self):
         self.commands = []
+        self.audio_busy = False
 
     def fetch_status(self, host):
         return True, {
@@ -106,6 +107,16 @@ class FakeXiaoClient:
     def proxy_request(self, host, method, path, body=None, timeout_s=None, extra_header_names=()):
         if path.startswith("/api/camera/snapshot"):
             return 200, "image/jpeg", b"\xff\xd8\xff\xe0FAKEVISION\xff\xd9", {"X-Camera-Width": "640", "X-Camera-Height": "480"}
+        if path.startswith("/api/audio/record"):
+            if self.audio_busy:
+                return 409, "application/json", b'{"ok":false,"reason":"BUSY"}', {}
+            fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+            return 200, "audio/wav", fake_wav, {
+                "X-Audio-Sample-Rate": "16000",
+                "X-Audio-Duration-Ms": "3000",
+                "X-Audio-Peak": "18500",
+                "X-Audio-Raw-Peak": "2100",
+            }
         return 200, "application/json", b'{"ok":true}', {}
 
 
@@ -162,8 +173,11 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with self.opener.open(req, timeout=4.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+        try:
+            with self.opener.open(req, timeout=4.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
 
     def test_gemini_config_chat_vision_and_offline_fallback(self):
         # 1. Configure Gemini API Key -> masked in response
@@ -239,6 +253,31 @@ class GeminiGatewayIntegrationTests(unittest.TestCase):
         decls = lres["setup"]["setup"]["tools"][0]["functionDeclarations"]
         decl_names = {d["name"] for d in decls}
         self.assertEqual(decl_names, {"control_xiao_device", "set_xiao_companion"})
+
+        # 4e. XIAO onboard PDM mic wireless voice pipeline (/api/audio/record + /api/ai/xiao-voice)
+        with self.opener.open(f"{self.base_url}/api/audio/record?sec=2", timeout=5) as resp:
+            wav_raw = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(wav_raw.startswith(b"RIFF"))
+            self.assertIn(b"WAVE", wav_raw[:16])
+
+        self.xiao.commands.clear()
+        xcode, xres = self._post("/api/ai/xiao-voice", {"seconds": 3})
+        self.assertEqual(xcode, 200)
+        self.assertTrue(xres["ok"])
+        self.assertEqual(xres["source"], "xiao_mic")
+        self.assertEqual(xres["seconds"], 3)
+        self.assertEqual(xres["audio_peak"], 18500)
+        self.assertEqual(xres["audio_raw_peak"], 2100)
+        self.assertIn("SET_FOCUS_25", [c["action"] for c in self.xiao.commands])
+
+        # Busy XIAO mic/camera returns HTTP 409 cleanly
+        self.xiao.audio_busy = True
+        bcode, bres = self._post("/api/ai/xiao-voice", {"seconds": 2})
+        self.xiao.audio_busy = False
+        self.assertEqual(bcode, 409)
+        self.assertFalse(bres["ok"])
+        self.assertIn("BUSY", bres["reason"])
 
         # 5. If Gemini fails (HTTP 500), Gateway smoothly falls back to offline rule parser!
         self.xiao.commands.clear()

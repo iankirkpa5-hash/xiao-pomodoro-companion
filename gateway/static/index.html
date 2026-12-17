@@ -198,7 +198,8 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
     </select>
     <button id="btnRealtime" class="compact green" onclick="toggleRealtimeVoice()">🟢 實時語音</button>
     <div id="vuWrap" class="vu-wrap" title="即時麥克風音量"><div id="vuFill" class="vu-fill"></div></div>
-    <button id="btnVoice" class="compact blue" onclick="toggleVoice()">🎙️ 單次語音</button>
+    <button id="btnVoice" class="compact blue" onclick="toggleVoice()">🎙️ 電腦麥克風</button>
+    <button id="btnXiaoMic" class="compact primary" onclick="talkToXiaoMic(4)" title="直接使用桌上 XIAO 機身內建 PDM 麥克風無線收音 4 秒，送給 Gemini 理解與執行">📡 對 XIAO 講話</button>
     <input id="nlInput" type="text" placeholder="或直接輸入指令：「幫我總結專注」「調暗螢幕並設25分鐘專注」「拍一張」" onkeydown="if(event.key==='Enter')runNaturalCommand('text')">
     <button class="compact primary" onclick="runNaturalCommand('text')">執行</button>
     <button id="btnTts" class="compact green" onclick="toggleTts()">🔊 播報 ON</button>
@@ -472,14 +473,16 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
           <button class="chip-btn" onclick="quickChat('幫我總結今天專注進度並鼓勵我一下')">今天專注總結</button>
           <button class="chip-btn" onclick="quickChat('我有點累了，調暗螢幕並設25分鐘專注')">累了：調暗+25m</button>
           <button class="chip-btn" onclick="quickChat('在圓屏顯示 Take a break 提醒我喝水')">圓屏提醒喝水</button>
+          <button class="chip-btn" onclick="testXiaoMicPlayback(3)">🎧 試聽 XIAO 錄音</button>
           <button class="chip-btn" onclick="resetAiChat()">清除對話記憶</button>
         </div>
       </div>
       <div id="aiChatLog" class="chat-log">
-        <div class="chat-msg ai">你好！我是你的 XIAO Gemini 桌面助理，可以在下方打字或按 🎙️ 直接跟我說話。</div>
+        <div class="chat-msg ai">你好！我是你的 XIAO Gemini 桌面助理，可以打字、用電腦麥克風，或點「📡 XIAO收音」直接對桌上的 XIAO 講話！</div>
       </div>
       <div class="row nowrap">
-        <button id="btnAiMic" class="compact blue" onclick="toggleVoice()" title="點擊開始錄音，再點一次送給 Gemini 理解">🎙️ 說話</button>
+        <button id="btnAiMic" class="compact blue" onclick="toggleVoice()" title="使用電腦麥克風錄音送給 Gemini">🎙️ 電腦</button>
+        <button id="btnAiXiaoMic" class="compact primary" onclick="talkToXiaoMic(4)" title="直接使用 XIAO 機身內建麥克風收音 4 秒給 Gemini">📡 XIAO收音</button>
         <input id="aiChatInput" type="text" placeholder="直接跟 Gemini 對話或下指令..." onkeydown="if(event.key==='Enter')sendAiChat()">
         <button class="compact primary" onclick="sendAiChat()">送出</button>
       </div>
@@ -1561,12 +1564,129 @@ function sendAiChat(){
 function setVoiceButtons(active, label){
   const b1 = $('btnVoice'), b2 = $('btnAiMic');
   if (b1){
-    b1.textContent = active ? (label || '⏹️ 點此送出') : '🎙️ 語音指令';
+    b1.textContent = active ? (label || '⏹️ 點此送出') : '🎙️ 電腦麥克風';
     b1.className = active ? 'compact listening' : 'compact blue';
   }
   if (b2){
-    b2.textContent = active ? '⏹️ 送出' : '🎙️ 說話';
+    b2.textContent = active ? '⏹️ 送出' : '🎙️ 電腦';
     b2.className = active ? 'compact listening' : 'compact blue';
+  }
+}
+
+let xiaoMicBusy = false;
+function setXiaoMicButtons(busy, label){
+  const b1 = $('btnXiaoMic'), b2 = $('btnAiXiaoMic');
+  if (b1){
+    b1.disabled = !!busy;
+    b1.textContent = busy ? (label || '🔴 XIAO 收音中...') : '📡 對 XIAO 講話';
+    b1.className = busy ? 'compact listening' : 'compact primary';
+  }
+  if (b2){
+    b2.disabled = !!busy;
+    b2.textContent = busy ? (label || '🔴 收音中...') : '📡 XIAO收音';
+    b2.className = busy ? 'compact listening' : 'compact primary';
+  }
+}
+
+async function talkToXiaoMic(seconds){
+  if (xiaoMicBusy) return;
+  if (!lanOnline){
+    setToast('對 XIAO 講話需要 XIAO 連上區網 Wi-Fi');
+    return;
+  }
+  if (!aiReadyFlag){
+    setToast('請先在底部卡片啟用 Gemini API Key');
+    return;
+  }
+  if (rtActive) stopRealtimeVoice();
+
+  const sec = Math.max(1, Math.min(5, Number(seconds) || 4));
+  xiaoMicBusy = true;
+  let remain = sec;
+  setXiaoMicButtons(true, `🔴 收音 ${remain}s...`);
+  $('nlReply').textContent = `📡 請對著桌上的 XIAO 講話（收音 ${sec} 秒中，圓屏亮藍燈）...`;
+  setToast(`XIAO 機身麥克風收音中（${sec} 秒）...`);
+
+  const tick = setInterval(() => {
+    remain--;
+    if (remain > 0){
+      setXiaoMicButtons(true, `🔴 收音 ${remain}s...`);
+    } else {
+      clearInterval(tick);
+      setXiaoMicButtons(true, '🧠 辨識中...');
+      $('nlReply').textContent = '🧠 XIAO 收音完成，正在交給 Gemini 理解與執行...';
+    }
+  }, 1000);
+
+  try{
+    const r = await fetch('/api/ai/xiao-voice', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ seconds: sec })
+    });
+    const d = await r.json();
+    clearInterval(tick);
+    if (d.ok){
+      const kb = ((d.audio_bytes || 0) / 1024).toFixed(1);
+      const peakInfo = d.audio_peak ? ` · 音量峰值 ${d.audio_peak}` : '';
+      appendChatBubble('user', `📡（對 XIAO 機身麥克風講話 ${d.seconds || sec}s · ${kb} KB${peakInfo}）`);
+      const reply = d.reply_zh || '已執行';
+      $('nlReply').textContent = '[XIAO 麥克風 → Gemini] ' + reply;
+      appendChatBubble('ai', '[XIAO 麥克風 → Gemini] ' + reply);
+      setToast('[XIAO 麥克風] ' + reply);
+      speakText(reply);
+      if (d.ui_action === 'take_photo') takePhoto();
+      else if (d.ui_action === 'start_live') startLive();
+      else if (d.ui_action === 'stop_live') stopLive();
+    } else {
+      const msg = d.reply_zh || d.reason || 'XIAO 收音失敗';
+      $('nlReply').textContent = '⚠️ ' + msg;
+      appendChatBubble('ai', '⚠️ ' + msg);
+      setToast(msg);
+    }
+    loadOverview();
+  }catch(_){
+    clearInterval(tick);
+    $('nlReply').textContent = '⚠️ 無法連線至 XIAO 錄音端點';
+    appendChatBubble('ai', '⚠️ 無法連線至 Gateway /api/ai/xiao-voice');
+    setToast('XIAO 語音請求失敗');
+  }finally{
+    xiaoMicBusy = false;
+    setXiaoMicButtons(false);
+  }
+}
+
+async function testXiaoMicPlayback(seconds){
+  if (xiaoMicBusy) return;
+  if (!lanOnline){ setToast('需要 XIAO 連上區網 Wi-Fi'); return; }
+  const sec = Math.max(1, Math.min(5, Number(seconds) || 3));
+  xiaoMicBusy = true;
+  setXiaoMicButtons(true, `🎧 試錄 ${sec}s...`);
+  setToast(`正在向 XIAO 試錄 ${sec} 秒音訊，請對著 XIAO 說話...`);
+  try{
+    const r = await fetch(`/api/audio/record?sec=${sec}&t=${Date.now()}`, { cache:'no-store' });
+    if (!r.ok){
+      let reason = 'HTTP ' + r.status;
+      try{ const e = await r.json(); reason = e.reason || reason; }catch(_){}
+      setToast('XIAO 試錄失敗：' + reason);
+      return;
+    }
+    const blob = await r.blob();
+    const rawPk = r.headers.get('X-Audio-Raw-Peak') || '?';
+    const pk = r.headers.get('X-Audio-Peak') || '?';
+    const kb = (blob.size / 1024).toFixed(1);
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.onended = () => URL.revokeObjectURL(url);
+    audio.play().catch(()=>{});
+    const info = `🎧 已播放 XIAO 機身錄音（${sec}s · ${kb} KB · 原始峰值 ${rawPk} → 增益後 ${pk}）`;
+    setToast(info);
+    appendChatBubble('ai', info);
+  }catch(_){
+    setToast('XIAO 試錄請求失敗');
+  }finally{
+    xiaoMicBusy = false;
+    setXiaoMicButtons(false);
   }
 }
 

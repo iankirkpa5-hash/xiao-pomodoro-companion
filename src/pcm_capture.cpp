@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,4 +321,187 @@ void pcm_capture_service(bool microphone_ready) {
     }
     if (!discard_command) command[command_length++] = static_cast<char>(c);
   }
+}
+
+namespace {
+void writeLe16(uint8_t *dst, uint16_t v) {
+  dst[0] = static_cast<uint8_t>(v & 0xffU);
+  dst[1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+}
+
+void writeLe32(uint8_t *dst, uint32_t v) {
+  dst[0] = static_cast<uint8_t>(v & 0xffU);
+  dst[1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+  dst[2] = static_cast<uint8_t>((v >> 16) & 0xffU);
+  dst[3] = static_cast<uint8_t>((v >> 24) & 0xffU);
+}
+
+void writeWavHeader(uint8_t *hdr, uint32_t sample_rate, uint32_t num_samples) {
+  const uint32_t data_bytes = num_samples * sizeof(int16_t);
+  const uint32_t riff_size = 36U + data_bytes;
+  memcpy(hdr + 0, "RIFF", 4);
+  writeLe32(hdr + 4, riff_size);
+  memcpy(hdr + 8, "WAVE", 4);
+  memcpy(hdr + 12, "fmt ", 4);
+  writeLe32(hdr + 16, 16U);              // PCM fmt chunk size
+  writeLe16(hdr + 20, 1U);               // AudioFormat = PCM
+  writeLe16(hdr + 22, 1U);               // Mono
+  writeLe32(hdr + 24, sample_rate);      // SampleRate
+  writeLe32(hdr + 28, sample_rate * 2U); // ByteRate (16-bit mono)
+  writeLe16(hdr + 32, 2U);               // BlockAlign
+  writeLe16(hdr + 34, 16U);              // BitsPerSample
+  memcpy(hdr + 36, "data", 4);
+  writeLe32(hdr + 40, data_bytes);
+}
+}  // namespace
+
+WifiAudioResult pcm_capture_wifi_wav(uint32_t seconds, bool microphone_ready, bool camera_busy) {
+  WifiAudioResult out;
+  out.sample_rate = SAMPLE_RATE;
+
+  if (seconds < 1U || seconds > 5U) {
+    out.error = "BAD_DURATION";
+    return out;
+  }
+  if (!microphone_ready) {
+    out.error = "NO_MIC";
+    return out;
+  }
+  if (camera_busy) {
+    out.error = "BUSY";
+    return out;
+  }
+
+  const uint32_t target = SAMPLE_RATE * seconds;
+  const size_t total_bytes = 44U + static_cast<size_t>(target) * sizeof(int16_t);
+  uint8_t *wav_buf = static_cast<uint8_t *>(
+      heap_caps_malloc(total_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!wav_buf) {
+    out.error = "NO_PSRAM";
+    return out;
+  }
+
+  const uint32_t start_ms = millis();
+  portENTER_CRITICAL(&pcm_mux);
+  if (recording.state != State::Idle || writer_active) {
+    portEXIT_CRITICAL(&pcm_mux);
+    heap_caps_free(wav_buf);
+    out.error = "BUSY";
+    return out;
+  }
+  Recording r{};
+  r.id = 0;  // Reserved for Wi-Fi WAV capture (USB serial uses id >= 1).
+  r.target = target;
+  r.requested_ms = start_ms;
+  r.state = State::Recording;
+  pcm = reinterpret_cast<int16_t *>(wav_buf + 44U);
+  recording = r;
+  portEXIT_CRITICAL(&pcm_mux);
+  last_activity_ms = start_ms;
+
+  const uint32_t timeout_ms = seconds * 1000U + 2500U;
+  bool timed_out = false;
+  for (;;) {
+    const Recording cur = snapshot();
+    if (cur.state == State::Ready || cur.state == State::Failed) {
+      break;
+    }
+    if (millis() - start_ms > timeout_ms) {
+      timed_out = true;
+      portENTER_CRITICAL(&pcm_mux);
+      if (recording.state == State::Recording) {
+        recording.state = State::Failed;
+      }
+      portEXIT_CRITICAL(&pcm_mux);
+      break;
+    }
+    delay(5);
+  }
+
+  // Wait for any in-flight I2S frame memcpy to finish before detaching wav_buf.
+  Recording final_rec{};
+  for (;;) {
+    portENTER_CRITICAL(&pcm_mux);
+    if (!writer_active) {
+      final_rec = recording;
+      pcm = nullptr;
+      recording = Recording{};
+      portEXIT_CRITICAL(&pcm_mux);
+      break;
+    }
+    portEXIT_CRITICAL(&pcm_mux);
+    delay(1);
+  }
+
+  if (timed_out || final_rec.state != State::Ready || final_rec.count < SAMPLE_RATE / 2U) {
+    heap_caps_free(wav_buf);
+    out.error = timed_out ? "TIMEOUT" : "CAPTURE_ERR";
+    return out;
+  }
+
+  // In-place DC removal + ~80 Hz 1st-order high-pass filter + bounded auto-gain
+  // so XIAO's side-mounted PDM mic sounds clear to Gemini from desk distance.
+  int16_t *samples = reinterpret_cast<int16_t *>(wav_buf + 44U);
+  const uint32_t n = final_rec.count;
+  int64_t sum = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    sum += samples[i];
+  }
+  const float dc_mean = static_cast<float>(sum) / static_cast<float>(n);
+
+  constexpr float HP_ALPHA = 0.969f;  // ~80 Hz cutoff at 16 kHz.
+  float prev_x = 0.0f;
+  float prev_y = 0.0f;
+  uint32_t raw_peak = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const float x = static_cast<float>(samples[i]) - dc_mean;
+    const float y = HP_ALPHA * (prev_y + x - prev_x);
+    prev_x = x;
+    prev_y = y;
+    float clamped = y;
+    if (clamped > 32767.0f) clamped = 32767.0f;
+    else if (clamped < -32767.0f) clamped = -32767.0f;
+    const int16_t s = static_cast<int16_t>(clamped);
+    samples[i] = s;
+    const uint32_t mag = static_cast<uint32_t>(s < 0 ? -s : s);
+    if (mag > raw_peak) raw_peak = mag;
+  }
+
+  float gain = 1.0f;
+  if (raw_peak > 40U) {
+    gain = 22000.0f / static_cast<float>(raw_peak);
+    if (gain < 1.0f) gain = 1.0f;
+    if (gain > 16.0f) gain = 16.0f;
+  }
+
+  uint32_t peak_abs = raw_peak;
+  if (gain > 1.01f) {
+    peak_abs = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      float scaled = static_cast<float>(samples[i]) * gain;
+      if (scaled > 32767.0f) scaled = 32767.0f;
+      else if (scaled < -32767.0f) scaled = -32767.0f;
+      const int16_t s = static_cast<int16_t>(scaled);
+      samples[i] = s;
+      const uint32_t mag = static_cast<uint32_t>(s < 0 ? -s : s);
+      if (mag > peak_abs) peak_abs = mag;
+    }
+  }
+
+  writeWavHeader(wav_buf, SAMPLE_RATE, n);
+  out.wav_bytes = wav_buf;
+  out.length = 44U + static_cast<size_t>(n) * sizeof(int16_t);
+  out.duration_ms = (n * 1000U) / SAMPLE_RATE;
+  out.peak_abs = peak_abs;
+  out.raw_peak = raw_peak;
+  out.error = nullptr;
+  return out;
+}
+
+void pcm_capture_wifi_free(WifiAudioResult &res) {
+  if (res.wav_bytes != nullptr) {
+    heap_caps_free(res.wav_bytes);
+    res.wav_bytes = nullptr;
+  }
+  res.length = 0;
 }
