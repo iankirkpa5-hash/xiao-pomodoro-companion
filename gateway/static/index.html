@@ -442,8 +442,14 @@ td.text-col{max-width:190px;overflow:hidden;text-overflow:ellipsis}
       </div>
       <div class="ai-inputs">
         <select id="aiProvider" onchange="onAiProviderChange()">
-          <option value="gemini" selected>Google Gemini API（推薦）</option>
-          <option value="openai_compat">本地 Ollama / OpenAI 相容</option>
+          <option value="gemini" selected>Google Gemini API（預設）</option>
+          <option value="preset_deepseek">DeepSeek API（國內直連）</option>
+          <option value="preset_qwen">通義千問 Qwen / 阿里雲 DashScope（國內直連）</option>
+          <option value="preset_siliconflow">矽基流動 SiliconFlow（國內直連）</option>
+          <option value="preset_openrouter">OpenRouter（多模型聚合）</option>
+          <option value="preset_openai">OpenAI 官方 API</option>
+          <option value="preset_ollama">本地 Ollama (127.0.0.1:11434)</option>
+          <option value="openai_compat">自訂 OpenAI 相容 API / 中轉站</option>
           <option value="offline">僅使用離線規則</option>
         </select>
         <select id="aiModel" onchange="onAiModelSelectChange()">
@@ -646,10 +652,45 @@ function renderApList(aps){
   });
 }
 
-function applyStatusPayload(st, hostLabel, sourceMode){
+let timerAnchorRem = null;
+let timerAnchorRunning = false;
+let timerAnchorMs = 0;
+
+function renderLiveTimer(){
+  if (timerAnchorRem === null) return;
+  let shown = timerAnchorRem;
+  if (timerAnchorRunning){
+    const elapsedSec = Math.floor(Math.max(0, Date.now() - timerAnchorMs) / 1000);
+    shown = Math.max(0, timerAnchorRem - elapsedSec);
+  }
+  $('timer').textContent = fmt(shown);
+}
+
+function syncTimerAnchor(remaining, running, ageMs, subElapsedMs){
+  const rem = Math.max(0, Number(remaining) || 0);
+  const age = Math.max(0, Math.min(15000, Number(ageMs) || 0));
+  const sub = running ? Math.max(0, Math.min(999, Number(subElapsedMs) || 0)) : 0;
+  const targetAnchorMs = Date.now() - age - sub;
+  const isRunning = !!running;
+  // Avoid sub-150ms jitter flicker when already phase-locked to XIAO's exact second boundary.
+  if (timerAnchorRem !== null && timerAnchorRunning && isRunning){
+    const currentVirtMs = timerAnchorRem * 1000 - Math.max(0, Date.now() - timerAnchorMs);
+    const nextVirtMs = rem * 1000 - (age + sub);
+    if (Math.abs(currentVirtMs - nextVirtMs) < 150){
+      renderLiveTimer();
+      return;
+    }
+  }
+  timerAnchorRem = rem;
+  timerAnchorRunning = isRunning;
+  timerAnchorMs = targetAnchorMs;
+  renderLiveTimer();
+}
+
+function applyStatusPayload(st, hostLabel, sourceMode, ageMs){
   if (!st) return;
   $('mode').textContent = `${st.mode} · ${st.running ? 'RUN' : 'PAUSE'}`;
-  $('timer').textContent = fmt(st.remaining);
+  syncTimerAnchor(st.remaining, st.running, ageMs, st.elapsed_ms || 0);
   $('subLine').textContent = `${sourceMode} · Host: ${hostLabel || '--'} · Screen: ${st.ui_screen || '--'}`;
   $('done').textContent = st.done ?? '-';
   $('focusMin').textContent = (st.focus_minutes ?? '-') + 'm';
@@ -695,8 +736,10 @@ function applyStatusPayload(st, hostLabel, sourceMode){
 
 async function loadOverview(){
   try{
+    const fetchT0 = performance.now();
     const res = await fetch('/api/overview', { cache: 'no-store' });
     const d = await res.json();
+    const halfRttMs = Math.round((performance.now() - fetchT0) * 0.5);
     const dev = d.devices && d.devices[0];
     if (dev){
       currentHost = dev.host || '';
@@ -710,7 +753,7 @@ async function loadOverview(){
         link.style.display = 'inline';
       }
       if (dev.status){
-        applyStatusPayload(dev.status, currentHost, 'LAN');
+        applyStatusPayload(dev.status, currentHost, 'LAN', (dev.status_age_ms || 0) + halfRttMs);
       }
     }
     updateTransportBadges();
@@ -966,20 +1009,120 @@ function setSelectedAiModel(modelName){
   }
 }
 
+const AI_PRESETS = {
+  gemini: {
+    provider: 'gemini',
+    base_url: '',
+    models: [
+      ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite（免費 500次/天 · 推薦）'],
+      ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite（免費 500次/天）'],
+      ['gemini-2.5-flash-lite', 'gemini-2.5-flash-lite'],
+      ['gemini-2.5-flash', 'gemini-2.5-flash'],
+      ['gemma-4-31b-it', 'gemma-4-31b-it'],
+    ],
+  },
+  preset_deepseek: {
+    provider: 'openai_compat',
+    base_url: 'https://api.deepseek.com/v1',
+    models: [
+      ['deepseek-chat', 'deepseek-chat (DeepSeek-V3)'],
+      ['deepseek-reasoner', 'deepseek-reasoner (DeepSeek-R1)'],
+    ],
+  },
+  preset_qwen: {
+    provider: 'openai_compat',
+    base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: [
+      ['qwen-plus', 'qwen-plus（通義千問主力）'],
+      ['qwen-turbo', 'qwen-turbo（極速低價）'],
+      ['qwen-omni-turbo', 'qwen-omni-turbo（支援語音+視覺）'],
+      ['qwen-vl-max', 'qwen-vl-max（視覺看圖）'],
+    ],
+  },
+  preset_siliconflow: {
+    provider: 'openai_compat',
+    base_url: 'https://api.siliconflow.cn/v1',
+    models: [
+      ['Qwen/Qwen2.5-7B-Instruct', 'Qwen/Qwen2.5-7B-Instruct（免費）'],
+      ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-V3'],
+      ['Qwen/Qwen2.5-VL-72B-Instruct', 'Qwen/Qwen2.5-VL-72B-Instruct（視覺）'],
+    ],
+  },
+  preset_openrouter: {
+    provider: 'openai_compat',
+    base_url: 'https://openrouter.ai/api/v1',
+    models: [
+      ['google/gemini-2.5-flash', 'google/gemini-2.5-flash'],
+      ['openai/gpt-4o-mini', 'openai/gpt-4o-mini'],
+      ['deepseek/deepseek-chat', 'deepseek/deepseek-chat'],
+    ],
+  },
+  preset_openai: {
+    provider: 'openai_compat',
+    base_url: 'https://api.openai.com/v1',
+    models: [
+      ['gpt-4o-mini', 'gpt-4o-mini（快速便宜）'],
+      ['gpt-4o', 'gpt-4o（全能多模態）'],
+    ],
+  },
+  preset_ollama: {
+    provider: 'openai_compat',
+    base_url: 'http://127.0.0.1:11434/v1',
+    models: [
+      ['qwen2.5:7b', 'qwen2.5:7b（本地）'],
+      ['llama3.2', 'llama3.2（本地）'],
+    ],
+  },
+  openai_compat: {
+    provider: 'openai_compat',
+    base_url: '',
+    models: [
+      ['gpt-4o-mini', 'gpt-4o-mini'],
+      ['deepseek-chat', 'deepseek-chat'],
+      ['qwen-plus', 'qwen-plus'],
+    ],
+  },
+};
+
+function getEffectiveAiProvider(){
+  const raw = $('aiProvider').value;
+  if (AI_PRESETS[raw]) return AI_PRESETS[raw].provider;
+  return raw;
+}
+
+function populateModelSelect(entries){
+  const sel = $('aiModel');
+  sel.innerHTML = entries.map(([val, label]) => `<option value="${val}">${label || val}</option>`).join('') +
+    '<option value="__custom__">＋ 手動輸入其他模型 ID...</option>';
+  $('aiModelCustom').style.display = 'none';
+}
+
 function onAiProviderChange(){
-  const p = $('aiProvider').value;
-  if (p === 'gemini'){
-    $('aiBaseUrl').value = '';
-    if (getSelectedAiModel() === 'qwen2.5:7b') setSelectedAiModel('gemini-2.5-flash-lite');
-  } else if (p === 'openai_compat'){
-    setSelectedAiModel('qwen2.5:7b');
-    if (!$('aiBaseUrl').value) $('aiBaseUrl').value = 'http://127.0.0.1:11434/v1';
+  const raw = $('aiProvider').value;
+  const preset = AI_PRESETS[raw];
+  if (preset){
+    if (raw !== 'openai_compat'){
+      $('aiBaseUrl').value = preset.base_url;
+    }
+    populateModelSelect(preset.models);
+    if (preset.models.length) setSelectedAiModel(preset.models[0][0]);
   }
 }
 
 function renderAiStatus(a){
   if (!aiFormHydrated){
-    $('aiProvider').value = a.provider || 'gemini';
+    let uiVal = a.provider || 'gemini';
+    if (uiVal === 'openai_compat'){
+      const u = String(a.base_url || '').toLowerCase();
+      if (u.includes('deepseek.com')) uiVal = 'preset_deepseek';
+      else if (u.includes('dashscope.aliyuncs.com')) uiVal = 'preset_qwen';
+      else if (u.includes('siliconflow.cn')) uiVal = 'preset_siliconflow';
+      else if (u.includes('openrouter.ai')) uiVal = 'preset_openrouter';
+      else if (u.includes('api.openai.com')) uiVal = 'preset_openai';
+      else if (u.includes('11434')) uiVal = 'preset_ollama';
+    }
+    $('aiProvider').value = uiVal;
+    if (AI_PRESETS[uiVal]) populateModelSelect(AI_PRESETS[uiVal].models);
     if (a.model) setSelectedAiModel(a.model);
     if (a.base_url) $('aiBaseUrl').value = a.base_url;
     aiFormHydrated = true;
@@ -1086,7 +1229,7 @@ function maybeHandleXiaoTouchVoice(v){
 }
 
 async function saveAiConfig(enable){
-  const provider = $('aiProvider').value;
+  const provider = getEffectiveAiProvider();
   const model = getSelectedAiModel();
   const api_key = $('aiKey').value.trim();
   const base_url = $('aiBaseUrl').value.trim();
@@ -1128,9 +1271,10 @@ async function testAiConn(){
 }
 
 async function fetchAiModels(){
-  setToast('正在向 Google 讀取你帳號所有可用的真實模型 ID...');
+  const provider = getEffectiveAiProvider();
+  setToast('正在向 API 讀取你帳號所有可用的模型清單...');
   const payload = {
-    provider: $('aiProvider').value,
+    provider,
     base_url: $('aiBaseUrl').value.trim(),
   };
   const typedKey = $('aiKey').value.trim();
@@ -1143,19 +1287,21 @@ async function fetchAiModels(){
     });
     const d = await r.json();
     if (d.ok && d.models && d.models.length){
-      const sel = $('aiModel');
-      sel.innerHTML = d.models.map(m => `<option value="${m}">${m}</option>`).join('') +
-        '<option value="__custom__">＋ 手動輸入其他模型 ID...</option>';
+      populateModelSelect(d.models.map(m => [m, m]));
       const pref = d.models.find(m => m.includes('3.5-flash-lite'))
         || d.models.find(m => m.includes('3.1-flash-lite'))
-        || d.models.find(m => m.includes('2.5-flash-lite'))
+        || d.models.find(m => m.includes('deepseek-chat'))
+        || d.models.find(m => m.includes('qwen-plus'))
+        || d.models.find(m => m.includes('gpt-4o-mini'))
         || d.models.find(m => m.includes('flash'))
         || d.models[0];
       setSelectedAiModel(pref);
       if (typedKey) $('aiKey').value = '';
-      setToast(`已從 Google 載入 ${d.models.length} 個可用模型，已選中 ${pref}（可點下拉自由切換）`);
+      setToast(`已載入 ${d.models.length} 個可用模型，已選中 ${pref}（可點下拉自由切換）`);
     } else {
-      setToast('讀取模型失敗：' + (d.reason || '請先貼入 AIza... 金鑰'));
+      const msg = d.reason || '請檢查供應商、Base URL 與 API Key 是否匹配';
+      setToast('讀取模型失敗：' + msg);
+      $('aiStatsLine').textContent = '⚠️ 讀取模型失敗：' + msg;
     }
   }catch(_){
     setToast('無法讀取模型清單');
@@ -2299,6 +2445,7 @@ async function toggleBle(){
 
 loadOverview();
 setInterval(loadOverview, 2000);
+setInterval(renderLiveTimer, 100);
 </script>
 </body>
 </html>

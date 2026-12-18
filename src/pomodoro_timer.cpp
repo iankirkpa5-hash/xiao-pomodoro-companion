@@ -60,3 +60,11 @@ bool isTimerComplete() {
   return remaining_seconds == 0;
 }
 
+
+uint32_t timerElapsedInSecondMs(unsigned long now) {
+  if (!running) {
+    return 0;
+  }
+  const unsigned long delta_ms = now - last_countdown_ms;
+  return delta_ms >= 999UL ? 999UL : static_cast<uint32_t>(delta_ms);
+}

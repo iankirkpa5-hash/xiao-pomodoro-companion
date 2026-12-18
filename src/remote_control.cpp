@@ -629,7 +629,7 @@ void handleStatus() {
       body,
       sizeof(body),
       "{\"device\":\"xiao-pomodoro\",\"version\":\"%s\",\"mode\":\"%s\","
-      "\"running\":%s,\"remaining\":%lu,\"session_seconds\":%lu,\"done\":%lu,"
+      "\"running\":%s,\"remaining\":%lu,\"elapsed_ms\":%lu,\"session_seconds\":%lu,\"done\":%lu,"
       "\"focus_minutes\":%lu,\"brightness\":%lu,\"mic\":\"%s\",\"ui_screen\":\"%s\","
       "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"gateway\":\"%s\",\"rssi\":%ld,\"bars\":%u,"
       "\"channel\":%ld,\"cred_source\":\"%s\",\"net_detail\":\"%s\",\"ntp_synced\":%s,\"time\":%s},"
@@ -643,6 +643,7 @@ void handleStatus() {
       modeLabel(),
       running ? "true" : "false",
       static_cast<unsigned long>(remaining_seconds),
+      static_cast<unsigned long>(timerElapsedInSecondMs(millis())),
       static_cast<unsigned long>(sessionSeconds()),
       static_cast<unsigned long>(stats_completed_focus_count()),
       static_cast<unsigned long>(cfg.focus_minutes),

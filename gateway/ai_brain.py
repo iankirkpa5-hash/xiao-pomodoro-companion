@@ -160,7 +160,10 @@ def sanitize_ai_plan(plan_obj):
 
 def _http_post_json(url, payload, headers=None, timeout_s=18.0, opener=None):
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req_headers = {"Content-Type": "application/json"}
+    req_headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "XIAO-Pomodoro-Gateway/4.8",
+    }
     if headers:
         req_headers.update(headers)
     req = Request(url, data=raw, headers=req_headers, method="POST")
@@ -400,27 +403,45 @@ class AIBrain:
         return True, plan, ""
 
     def interpret_audio(self, audio_bytes, mime_type="audio/webm", device_context=None):
-        """Understand spoken voice audio directly via Gemini multimodal audio -> validated JSON plan."""
+        """Understand spoken voice audio directly via Gemini or OpenAI-compatible multimodal audio."""
         if not self.is_ready():
             return False, None, "ai_not_configured"
-        if self._config["provider"] != "gemini":
-            return False, None, "audio_requires_gemini"
         if not audio_bytes:
             return False, None, "empty_audio"
 
         ctx_json = json.dumps(device_context or {}, ensure_ascii=False)
         b64 = base64.b64encode(audio_bytes).decode("ascii")
         clean_mime = str(mime_type or "audio/webm").split(";")[0].strip() or "audio/webm"
-        ok, raw_text, err = self._call_gemini_generate(
-            parts=[
-                {"text": f"Current XIAO device & 7-day focus context:\n{ctx_json}\n\nListen to the user's voice audio and respond with the required JSON schema:"},
-                {"inline_data": {"mime_type": clean_mime, "data": b64}},
-            ],
-            system_text=SYSTEM_PROMPT,
-            json_mode=True,
-            timeout_s=24.0,
-            history=self._history,
-        )
+        provider = self._config["provider"]
+
+        if provider == "gemini":
+            ok, raw_text, err = self._call_gemini_generate(
+                parts=[
+                    {"text": f"Current XIAO device & 7-day focus context:\n{ctx_json}\n\nListen to the user's voice audio and respond with the required JSON schema:"},
+                    {"inline_data": {"mime_type": clean_mime, "data": b64}},
+                ],
+                system_text=SYSTEM_PROMPT,
+                json_mode=True,
+                timeout_s=24.0,
+                history=self._history,
+            )
+        elif provider == "openai_compat":
+            fmt = "wav" if "wav" in clean_mime else ("mp3" if "mpeg" in clean_mime or "mp3" in clean_mime else "wav")
+            msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+            for h in self._history:
+                msgs.append({"role": "assistant" if h["role"] == "model" else "user", "content": h["text"]})
+            msgs.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": f"Current XIAO device & 7-day focus context:\n{ctx_json}\n\nListen to the user's voice audio and respond with the required JSON schema:"},
+                        {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
+                    ],
+                }
+            )
+            ok, raw_text, err = self._call_openai_compat(messages=msgs, json_mode=True, timeout_s=24.0)
+        else:
+            return False, None, "ai_disabled"
         if not ok:
             self._stats["last_error"] = err
             return False, None, err
@@ -433,7 +454,7 @@ class AIBrain:
 
         self._append_history("[語音訊息]", plan.get("reply_zh", ""))
         self._stats["requests"] += 1
-        self._stats["last_engine"] = "gemini"
+        self._stats["last_engine"] = provider
         self._stats["last_error"] = ""
         return True, plan, ""
 
@@ -598,9 +619,13 @@ class AIBrain:
         if provider == "gemini":
             if not api_key:
                 return False, [], "請先填入 Gemini API Key（AQ. 或 AIza...）再讀取可用模型"
-            base = self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta"
+            base = (self._config["base_url"] or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
             url = f"{base}/models"
-            req = Request(url, headers={"x-goog-api-key": api_key}, method="GET")
+            req = Request(
+                url,
+                headers={"x-goog-api-key": api_key, "User-Agent": "XIAO-Pomodoro-Gateway/4.8"},
+                method="GET",
+            )
             http_opener = self._custom_opener if self._custom_opener is not None else build_opener_for_url(url)
             try:
                 with http_opener.open(req, timeout=12.0) as resp:
@@ -614,20 +639,54 @@ class AIBrain:
                         if any(k in short for k in ("gemini", "gemma")):
                             models.append(short)
                 return True, models, ""
+            except HTTPError as he:
+                detail = f"HTTP {he.code}"
+                try:
+                    err_body = json.loads(he.read().decode("utf-8", errors="ignore"))
+                    msg = (err_body.get("error") or {}).get("message")
+                    if msg:
+                        detail = f"HTTP {he.code}: {msg[:140]}"
+                except Exception:
+                    pass
+                if he.code in (400, 401, 403) and not api_key.startswith(("AQ.", "AIza")):
+                    detail += "（偵測到非 Gemini 格式金鑰，請將上方供應商切換為對應的 OpenAI 相容 API 並填入 Base URL！）"
+                return False, [], detail
             except Exception as exc:
                 return False, [], str(exc)
 
         if provider == "openai_compat":
-            base = self._config["base_url"] or DEFAULT_OPENAI_BASE
-            url = f"{base.rstrip('/')}/models"
-            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            base = (self._config["base_url"] or DEFAULT_OPENAI_BASE).rstrip("/")
+            if base.endswith("/chat/completions"):
+                base = base[: -len("/chat/completions")]
+            url = f"{base}/models"
+            headers = {"User-Agent": "XIAO-Pomodoro-Gateway/4.8"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             req = Request(url, headers=headers, method="GET")
             http_opener = self._custom_opener if self._custom_opener is not None else build_opener_for_url(url)
             try:
-                with http_opener.open(req, timeout=10.0) as resp:
+                with http_opener.open(req, timeout=12.0) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                models = [str(m.get("id")) for m in (data.get("data") or []) if m.get("id")]
+                models = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+                if not models and isinstance(data.get("models"), list):
+                    models = [
+                        str(m.get("name") or m.get("id") or "")
+                        for m in data["models"]
+                        if isinstance(m, dict) and (m.get("name") or m.get("id"))
+                    ]
+                if not models:
+                    return False, [], "此 API 端點未回傳模型列表，請改選「＋手動輸入其他模型 ID」"
                 return True, models, ""
+            except HTTPError as he:
+                detail = f"HTTP {he.code}"
+                try:
+                    err_body = json.loads(he.read().decode("utf-8", errors="ignore"))
+                    msg = (err_body.get("error") or {}).get("message") or err_body.get("message")
+                    if msg:
+                        detail = f"HTTP {he.code}: {str(msg)[:140]}"
+                except Exception:
+                    pass
+                return False, [], detail
             except Exception as exc:
                 return False, [], str(exc)
 

@@ -152,6 +152,7 @@ class GatewayRuntime:
             "peak": 0,
             "utc": "",
         }
+        self._last_poll_mono = {}
         if default_host:
             self.db.upsert_device(default_device_id, default_host, online=False)
         self.mqtt = MqttBridge(on_inbound=self._handle_mqtt_inbound, device_id=default_device_id)
@@ -612,8 +613,12 @@ class GatewayRuntime:
     def poll_all_devices(self):
         results = []
         for dev in self.db.list_devices():
+            t0 = time.monotonic()
             ok, status_obj, _ = self.client.fetch_status(dev["host"])
+            t1 = time.monotonic()
             self.db.upsert_device(dev["device_id"], dev["host"], online=ok, status_obj=status_obj)
+            if ok and status_obj:
+                self._last_poll_mono[dev["device_id"]] = (t0 + t1) * 0.5
             if dev["device_id"] == self.default_device_id and ok and status_obj:
                 self._publish_mqtt_telemetry(status_obj=status_obj, online=True)
             results.append({"device_id": dev["device_id"], "host": dev["host"], "online": ok})
@@ -681,9 +686,12 @@ class GatewayRuntime:
         )
         # Refresh device status right after a successful command.
         if res["ok"]:
+            t0 = time.monotonic()
             ok, status_obj, _ = self.client.fetch_status(dev["host"])
+            t1 = time.monotonic()
             if ok:
                 self.db.upsert_device(device_id, dev["host"], online=True, status_obj=status_obj)
+                self._last_poll_mono[device_id] = (t0 + t1) * 0.5
                 if device_id == self.default_device_id:
                     self._publish_mqtt_telemetry(status_obj=status_obj, online=True)
         return res["http_status"], res
@@ -982,11 +990,18 @@ def make_handler(runtime, quiet=False):
 
             if path == "/api/overview":
                 days = int(qs.get("days", ["7"])[0])
+                now_mono = time.monotonic()
+                devices_out = []
+                for dev in runtime.db.list_devices():
+                    dcopy = dict(dev)
+                    pm = runtime._last_poll_mono.get(dev["device_id"])
+                    dcopy["status_age_ms"] = int(max(0.0, (now_mono - pm) * 1000.0)) if pm is not None else 0
+                    devices_out.append(dcopy)
                 self._send_json(
                     200,
                     {
                         "ok": True,
-                        "devices": runtime.db.list_devices(),
+                        "devices": devices_out,
                         "daily_stats": runtime.db.daily_focus_summary(days=days),
                         "recent_events": runtime.db.recent_events(limit=30),
                         "recent_commands": runtime.db.recent_commands(limit=20),
@@ -1361,6 +1376,27 @@ def make_handler(runtime, quiet=False):
                     self._send_json(400, {"ok": False, "reason": "missing_event"})
                     return
                 saved = runtime.db.record_event(body, source="webhook")
+                # Immediately reflect physical XIAO timer transitions in cached device status (0ms lag).
+                dev_id = saved["device_id"]
+                existing_dev = runtime.db.get_device(dev_id)
+                if existing_dev and isinstance(existing_dev.get("status"), dict):
+                    st_patch = dict(existing_dev["status"])
+                    changed = False
+                    if "running" in body:
+                        st_patch["running"] = bool(body["running"])
+                        changed = True
+                    if "remaining" in body and isinstance(body["remaining"], (int, float)):
+                        st_patch["remaining"] = int(body["remaining"])
+                        changed = True
+                    if "mode" in body and isinstance(body["mode"], str):
+                        st_patch["mode"] = body["mode"]
+                        changed = True
+                    if "done" in body and isinstance(body["done"], (int, float)):
+                        st_patch["done"] = int(body["done"])
+                        changed = True
+                    if changed:
+                        runtime.db.upsert_device(dev_id, existing_dev["host"], online=True, status_obj=st_patch)
+                        runtime._last_poll_mono[dev_id] = time.monotonic()
                 runtime.mqtt.publish_event(saved)
                 runtime._publish_mqtt_telemetry(force=True)
                 if not quiet:
@@ -1478,7 +1514,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8800, help="Port (default: 8800)")
     parser.add_argument("--db", default="test-runs/gateway.db", help="SQLite DB path")
     parser.add_argument("--device-host", default="192.168.1.6", help="XIAO LAN IP or mDNS host")
-    parser.add_argument("--poll", type=float, default=5.0, help="Device poll interval seconds (0=off)")
+    parser.add_argument("--poll", type=float, default=2.0, help="Device poll interval seconds (0=off)")
     parser.add_argument("--mqtt-host", default=None, help="Optional MQTT broker host")
     parser.add_argument("--mqtt-port", type=int, default=1883, help="MQTT broker port (default: 1883)")
     parser.add_argument("--mqtt-user", default="", help="Optional MQTT username")

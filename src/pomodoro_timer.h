@@ -12,4 +12,5 @@ void resetTimerForCurrentSession(unsigned long now);
 void restartCountdownAt(unsigned long now);
 bool advanceTimer(unsigned long now);
 bool isTimerComplete();
+uint32_t timerElapsedInSecondMs(unsigned long now);
 
